@@ -10,9 +10,9 @@ from PySide6.QtWidgets import QCheckBox, QComboBox, QDialog, QDialogButtonBox, Q
 from .core import log
 from .scroll_windows import HOTKEY_ID, SHORTCUTS, WM_HOTKEY
 
-# Full wheel notches per second. Applications can apply their own wheel smoothing.
-RATES = (0.5, 1.0, 2.0, 4.0, 8.0)
-TICK_MS = 25
+# High-resolution wheel units per second (120 units equal one wheel notch).
+RATES = (60, 120, 240, 480, 960)
+TICK_MS = 16
 
 
 class HotkeyFilter(QAbstractNativeEventFilter):
@@ -121,10 +121,12 @@ class AutoScroll(QObject):
         if self.backend.unsafe_keys_down():
             self.credit = 0.0
             return
-        self.credit += min(elapsed, 0.1) * RATES[self.settings.scroll_speed - 1]
-        if self.credit >= 1:
-            self.credit -= 1
-            if not self.backend.wheel(120 if self.settings.scroll_up else -120):
+        # Discard time beyond two ticks so an event-loop delay cannot cause a jump.
+        self.credit += min(elapsed, 2 * TICK_MS / 1000) * RATES[self.settings.scroll_speed - 1]
+        delta = int(self.credit)
+        if delta:
+            self.credit -= delta
+            if not self.backend.wheel(delta if self.settings.scroll_up else -delta):
                 self.stop()
                 self.notify("Windows could not scroll this window.")
 

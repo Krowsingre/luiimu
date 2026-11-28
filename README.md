@@ -1,4 +1,4 @@
-# luiimu 2.8.0
+# luiimu 2.8.1
 
 Automatic light/dark transitions for Windows 11, with a frosted-glass widget, a tray icon
 settings built into the widget, and optional light and dark wallpapers.
@@ -44,8 +44,8 @@ to stop when you scroll manually. Changes take effect on the next start.
 
 Auto-scroll stops when the target changes or the pointer moves. If inactive-window
 scrolling is off in Windows, click directly inside the intended pane first so it
-receives keyboard focus. Luiimu uses standard wheel input, so motion and support
-vary by app. Windows can block input into elevated apps or protected desktops.
+receives keyboard focus. Luiimu sends small, frequent high-resolution wheel
+increments. Apps that combine them into full wheel steps can still scroll in jumps. Windows can block input into elevated apps or protected desktops.
 
 ## How it behaves
 

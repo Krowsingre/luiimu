@@ -28,7 +28,7 @@ def session(monkeypatch):
 
 def advance(controller, clock, ticks=6):
     for _ in range(ticks):
-        clock.now += 0.025
+        clock.now += autoscroll.TICK_MS / 1000
         controller._advance()
 
 
@@ -38,12 +38,15 @@ def test_toggle_starts_and_stops_without_resuming_old_target(session):
     backend.register.assert_called_once_with("Ctrl+Space", controller.hotkey_id)
     controller.toggle()
     advance(controller, clock)
-    backend.wheel.assert_called_once_with(-120)
+    deltas = [call.args[0] for call in backend.wheel.call_args_list]
+    assert len(deltas) == 6
+    assert all(-16 <= delta <= -15 for delta in deltas)
+    assert sum(deltas) == -92
     controller.toggle()
     advance(controller, clock)
     assert not controller.running
     assert not controller._may_deliver()
-    backend.wheel.assert_called_once()
+    assert backend.wheel.call_count == len(deltas)
     backend.target.return_value = "other document"
     controller.toggle()
     assert controller.target == "other document"
@@ -81,7 +84,8 @@ def test_held_hotkey_cannot_zoom_and_up_scroll_uses_positive_delta(session):
     assert not controller._may_deliver()
     backend.unsafe_keys_down.return_value = False
     advance(controller, clock)
-    backend.wheel.assert_called_once_with(120)
+    assert all(0 < call.args[0] < 120 for call in backend.wheel.call_args_list)
+    assert backend.wheel.call_count == 6
 
 
 def test_conflicting_shortcut_keeps_previous_registration(session):
@@ -126,3 +130,21 @@ def test_native_hotkey_channels(session, channel):
     message.wParam = controller.hotkey_id
     assert controller.filter.nativeEventFilter(QByteArray(channel), addressof(message)) == (True, 0)
     assert controller.running
+
+
+def test_reading_speed_sends_sub_notch_input_from_the_first_few_ticks(session):
+    controller, backend, clock = session
+    controller.settings.scroll_speed = 1
+    controller.start()
+    advance(controller, clock, 60)
+    deltas = [call.args[0] for call in backend.wheel.call_args_list]
+    assert len(deltas) > 50
+    assert deltas == [-1] * 57
+
+
+def test_delayed_tick_does_not_send_a_full_wheel_notch(session):
+    controller, backend, clock = session
+    controller.start()
+    clock.now = 0.4
+    controller._advance()
+    backend.wheel.assert_called_once_with(-30)

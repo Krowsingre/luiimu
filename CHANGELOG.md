@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.8.1
+
+- Auto-scroll sends high-resolution wheel increments at a steady cadence for smoother
+  reading. Delayed timer ticks are capped so they do not send a burst of scrolling.
+
 ## 2.8.0
 
 - Added opt-in Windows auto-scroll with Ctrl+Space to start or stop, plus tray
