@@ -15,7 +15,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 APP_NAME = "luiimu"
-APP_VERSION = "2.7.2"
+APP_VERSION = "2.8.0"
 
 LIGHT, DARK = "light", "dark"
 # Glass colours: mono plus the rainbow. Each is drawn brighter in light mode, deeper in dark.
@@ -119,6 +119,12 @@ class Settings:
     # theme is removed.
     theme: str = ""
     theme_saved_wallpapers: dict | None = field(default=None)
+    # Auto-scroll preferences. A running session is never persisted.
+    scroll_enabled: bool = False
+    scroll_shortcut: str = "Ctrl+Space"
+    scroll_speed: int = 2
+    scroll_up: bool = False
+    scroll_stop_on_manual: bool = True
     # Widget layout
     widget_visible: bool = True
     widget_collapsed: bool = False
@@ -179,6 +185,8 @@ def load_settings(path: Path | None = None) -> Settings:
             parse_hhmm(getattr(s, key))
         except ValueError:
             setattr(s, key, default)
+    if type(s.scroll_speed) is not int or not 1 <= s.scroll_speed <= 5:
+        s.scroll_speed = Settings().scroll_speed
     if "wallpaper_active" not in raw:          # settings from 2.4: the switcher implied it
         s.wallpaper_active = s.wallpaper_switch
     if s.wallpaper_active and s.wallpaper_before is None:

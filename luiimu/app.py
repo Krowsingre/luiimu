@@ -90,6 +90,14 @@ class Luiimu(QObject):
         self.menu.aboutToShow.connect(self._populate_tray_menu)
         self.tray.setContextMenu(self.menu)
         self.tray.show()
+        self.scroll = None
+        if windows.IS_WINDOWS:
+            from .autoscroll import AutoScroll
+            from .scroll_windows import SHORTCUTS, WindowsScroll
+
+            if self.s.scroll_shortcut not in SHORTCUTS:
+                self.s.scroll_shortcut = "Ctrl+Space"
+            self.scroll = AutoScroll(app, self.s, WindowsScroll(), self._scroll_notice, self._save)
 
         self.escape = EscapeKeys(self._escape_once, self.quit)
         app.installEventFilter(self.escape)
@@ -407,6 +415,13 @@ class Luiimu(QObject):
             item.setCheckable(True)
             item.setChecked(getattr(self.s, key))
             item.triggered.connect(lambda checked, k=key: self.set_option(k, checked))
+        if self.scroll is not None:
+            scroll_menu = self.menu.addMenu('Auto-scroll')
+            if self.scroll.running:
+                scroll_menu.addAction('Stop', self.scroll.stop)
+            elif self.s.scroll_enabled:
+                scroll_menu.addAction('Start', self.scroll.choose_target)
+            scroll_menu.addAction('Auto-scroll settings...', self.scroll.open_settings)
         colours = self.menu.addMenu('Glass colour')
         colours.setEnabled(not self.s.theme)          # a theme sets its own colours
         for name in GLASS_COLORS:
@@ -426,6 +441,9 @@ class Luiimu(QObject):
         self.menu.addAction('Settings...', self.open_settings)
         self.menu.addSeparator()
         self.menu.addAction('Exit', self.quit)
+
+    def _scroll_notice(self, message: str):
+        self.tray.showMessage("Luiimu auto-scroll", message)
 
     def _open_folder(self, path: Path):
         try:
@@ -525,6 +543,8 @@ class Luiimu(QObject):
 
     def quit(self):
         log.info("Exit")
+        if self.scroll is not None:
+            self.scroll.stop()
         self.tray.hide()
         windows.wait_for_wallpaper(3)     # let a pending restore finish
         self.app.quit()

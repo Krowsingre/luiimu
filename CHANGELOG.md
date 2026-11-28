@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.8.0
+
+- Added opt-in Windows auto-scroll with Ctrl+Space to start or stop, plus tray
+  controls and saved shortcut, speed, direction and manual-scroll preferences.
+- Scroll sessions stop when the pointer, focus, or target changes.
+
 ## 2.7.2
 
 - **The collapse chevrons are back to their 2.7.0 drawing and size** (and so is mini
