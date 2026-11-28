@@ -1,0 +1,52 @@
+{
+  "theme_name": "Summer",
+  "theme_slug": "summer",
+  "version": "1.0",
+  "type": "asset-only theme pack",
+  "approved_reference": "Summer concept board approved by user",
+  "preview_image": "summer-preview.png",
+  "wallpapers": {
+    "light": "summer-light.png",
+    "dark": "summer-dark.png",
+    "resolution": "3840x2160",
+    "format": "png",
+    "notes": "You may swap either background later by replacing the PNG while keeping the filename unchanged."
+  },
+  "intended_behavior": {
+    "selection_mode": "manual from theme selector",
+    "on_theme_apply": "apply Summer UI styling and equip matching Summer wallpapers",
+    "user_can_swap_wallpaper_after_apply": true,
+    "on_unassign_and_reassign": "re-equip the Summer theme wallpaper pair"
+  },
+  "ui_style": {
+    "style_name": "Warm dusk glass",
+    "description": "Peach-rose twilight glass UI with soft amber glow over a dusky purple base.",
+    "palette": {
+      "panel_fill_top": "#AC6A75",
+      "panel_fill_bottom": "#55456D",
+      "panel_glow": "#F6B17C",
+      "panel_border": "#FFC38F",
+      "text_primary": "#FFF4EA",
+      "text_secondary": "#E9C7C5",
+      "button_light_fill": "#F6E0C7",
+      "button_light_text": "#2B1730",
+      "button_auto_fill": "#2D112C",
+      "button_auto_glow": "#A95C7F",
+      "button_dark_fill": "#F3DDD0",
+      "button_dark_text": "#241529",
+      "toggle_track": "#6B516C",
+      "toggle_knob": "#E8D5D3",
+      "input_fill": "#352A4D",
+      "save_button_fill": "#2C102B",
+      "save_button_text": "#FFF1E8",
+      "secondary_button_fill": "#6A4B5F",
+      "secondary_button_text": "#FFF1E8"
+    },
+    "effects": {
+      "glass": "soft translucent",
+      "glow": "warm peach edge glow",
+      "contrast": "gentle high contrast",
+      "mood": "calm, warm, twilight"
+    }
+  }
+}

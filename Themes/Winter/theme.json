@@ -1,0 +1,52 @@
+{
+  "theme_name": "Winter",
+  "theme_slug": "winter",
+  "version": "1.0",
+  "type": "asset-only theme pack",
+  "approved_reference": "Winter concept board approved by user",
+  "preview_image": "winter-preview.png",
+  "wallpapers": {
+    "light": "winter-light.png",
+    "dark": "winter-dark.png",
+    "resolution": "3840x2160",
+    "format": "png",
+    "notes": "You may swap either background later by replacing the PNG while keeping the filename unchanged."
+  },
+  "intended_behavior": {
+    "selection_mode": "manual from theme selector",
+    "on_theme_apply": "apply Winter UI styling and equip matching Winter wallpapers",
+    "user_can_swap_wallpaper_after_apply": true,
+    "on_unassign_and_reassign": "re-equip the Winter theme wallpaper pair"
+  },
+  "ui_style": {
+    "style_name": "Aurora ice glass",
+    "description": "Icy blue luminous glass UI with cool white text and cobalt-indigo depth.",
+    "palette": {
+      "panel_fill_top": "#7FA8E7",
+      "panel_fill_bottom": "#1F3B75",
+      "panel_glow": "#8BC1FF",
+      "panel_border": "#C7E2FF",
+      "text_primary": "#F3F8FF",
+      "text_secondary": "#AFC8F1",
+      "button_light_fill": "#4E6FAF",
+      "button_light_text": "#F4F8FF",
+      "button_auto_fill": "#061A49",
+      "button_auto_glow": "#3A86FF",
+      "button_dark_fill": "#355998",
+      "button_dark_text": "#F6FAFF",
+      "toggle_track": "#5A78B2",
+      "toggle_knob": "#EEF5FF",
+      "input_fill": "#223E73",
+      "save_button_fill": "#0E2F73",
+      "save_button_text": "#F4F9FF",
+      "secondary_button_fill": "#35548A",
+      "secondary_button_text": "#F2F8FF"
+    },
+    "effects": {
+      "glass": "cool translucent",
+      "glow": "icy blue edge glow",
+      "contrast": "clean luminous contrast",
+      "mood": "crisp, calm, aurora night"
+    }
+  }
+}

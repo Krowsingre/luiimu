@@ -1,0 +1,6 @@
+PySide6>=6.7,<7
+pyinstaller>=6.10,<7
+# Ambient light sensor (optional at run time; luiimu hides the option without it)
+winrt-runtime>=2.0; sys_platform == "win32"
+winrt-Windows.Foundation>=2.0; sys_platform == "win32"
+winrt-Windows.Devices.Sensors>=2.0; sys_platform == "win32"

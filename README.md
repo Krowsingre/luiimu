@@ -1,0 +1,199 @@
+# luiimu 2.7.2
+
+Automatic light/dark transitions for Windows 11, with a frosted-glass widget, a tray icon
+settings built into the widget, and optional light and dark wallpapers.
+
+Python + PySide6 + PyInstaller. The code is split by job:
+
+| File | Job |
+| --- | --- |
+| `luiimu/core.py` | Settings, schedule and logging. Pure Python, unit tested. |
+| `luiimu/windows.py` | The only code that touches Windows: the theme switch, wallpaper, start with Windows, the animation setting. |
+| `luiimu/ui.py` | The widget, its built-in Settings panel and the painted glass. |
+| `luiimu/themes.py` | Theme packs from the Themes folder (theme.json). No Qt. |
+| `luiimu/wallpapers.py` | The built-in wallpapers and finding your pictures. No Qt. |
+| `luiimu/imaging.py` | The dimmed copy of your wallpaper (runs in the background). |
+| `luiimu/glass_motion.py` | The maths behind the glass animation. No Qt. |
+| `luiimu/app.py` | Wires it together: one heartbeat, the tray, Escape keys, single instance. |
+| `luiimu/bench.py` | Measures how fast the screen finishes switching. See SWITCHING.md. |
+| `tests/` | Schedule, settings, glass maths, benchmark maths, and the widget painted off-screen. |
+
+## Build and run
+
+1. Exit any running luiimu from its tray.
+2. Run `build.bat`. It installs dependencies, runs the tests, then builds.
+3. Launch `dist\luiimu\luiimu.exe`. Keep the `dist\luiimu` folder together.
+
+To run from source: `py run.py`. To run the tests: `py -m pytest`.
+
+Command line:
+
+- `luiimu.exe --background` starts with the widget hidden. Start with Windows uses this.
+- `luiimu.exe --switch dark` (or `light`) switches once and exits, with no window. Add
+  `--method classic`, `atomic` or `system-first` to choose how.
+- `py -m luiimu.bench` runs the switch benchmark.
+
+## How it behaves
+
+- **Schedule.** Light at 7:00 AM and dark at 7:00 PM by default. Either time can come
+  first in the day.
+- **Light / Auto / Dark.** Light or Dark holds until the next scheduled transition, then
+  Auto resumes by itself. The hold is saved, so it survives a restart.
+- **One decision, checked every 2 seconds.** luiimu works out what the theme should be
+  right now, and switches only when that answer changes. Sleep, a clock change and a
+  restart are handled the same way. If you change the theme yourself in Windows Settings,
+  luiimu leaves it alone until the next transition.
+- **Widget (320 × 130).**
+  - The header has four buttons. The gear, theme and minimize icons are drawn at one
+    size and line weight; the chevrons keep their own:
+    - the gear opens or closes Settings;
+    - the theme button (a circle split by an S-curve) opens or closes the theme panel
+      (glass colour, theme and wallpaper), like Ctrl+C;
+    - the paired chevrons switch to mini mode;
+    - the arrow into a line hides to the tray.
+  - Double-clicking an empty part of the widget switches to mini mode, and
+    double-clicking mini mode switches back.
+  - Drag the widget anywhere. Its position, size and pin are saved, and it is pulled back
+    on-screen if a monitor has gone.
+- **Mini mode (232 × 64).** The top chevron or a double-click expands; the lower arrow
+  hides to the tray.
+  Drag it by its body.
+- **Settings.** They open inside the widget, below it, with the light and dark times,
+  Follow room light (only on PCs with a light sensor) and Start with Windows. Enter or Save
+  keeps the changes; Escape or Cancel closes without saving. If there is no room below the widget, the whole window shifts up while Settings
+  are open.
+- **Wallpaper.** In the theme panel (the theme button or Ctrl+C), under Background /
+  Wallpaper, choose a picture for light mode and one for dark mode, then turn on
+  *switch backgrounds with mode* and save. Glass colour and theme apply as soon as you
+  pick them; the wallpaper section waits for Save.
+  - **Choosing:** *choose* opens a picker beside the widget. The top row has luiimu's own
+    pictures, four to a page: use the arrows by the caption or the mouse wheel. With *set
+    light and dark together* on, either half of a pair sets both modes. Below is *your
+    pictures*: up to 400 pictures from your Pictures folder, Windows' wallpaper folder and
+    your Desktop, with a search box. *browse…* opens a file dialog for anything else.
+  - **luiimu's own pictures** are the files in the `Wallpapers` folder beside
+    `luiimu.exe`: definition, frost lake, eclipse and dusk to start with. Add your own and
+    they appear the next time the picker opens. `<name>-light.jpg` plus
+    `<name>-dark.jpg` make a pair; any other picture is a single choice. They are saved
+    by name, not path, and copied to `%LOCALAPPDATA%\luiimu\wallpapers\` when first
+    shown, so Windows always has a file that stays put.
+  - **Turning it on:** luiimu remembers the desktop exactly as it is: the picture, its
+    fit or fill setting, and a private copy of the picture in case the original is later
+    deleted. It then shows the picture for the current mode, and changes it with every
+    theme switch, scheduled or manual.
+  - **Turning it off:** luiimu puts that remembered desktop back. Your two pictures stay
+    chosen for next time. If you changed the wallpaper yourself in Windows while a
+    luiimu picture was up, your newer choice is kept instead.
+  - **Behaviour details:**
+    - If only one mode has a picture, the other mode leaves the desktop as it is.
+    - The wallpaper changes just after the theme, in the background, so it never slows
+      the switch.
+    - The same picture is used on every monitor.
+  - **Limit:** if the desktop was a slideshow or Windows Spotlight, luiimu puts back the
+    picture that was showing, as a still image. Re-enable the slideshow or Spotlight in
+    Windows Settings.
+- **Dimmed wallpaper in dark mode.** Set *dim wallpaper in dark mode* to 10–90% (off by
+  default). In dark mode, luiimu shows a darkened copy of your own wallpaper; in light mode
+  it puts the original back. This applies while *switch backgrounds with mode* is off.
+  The copy is made once per picture and percentage, in the background.
+- **Follow room light.** On a PC with an ambient light sensor, Auto follows the room
+  instead of the clock.
+  - It goes dark when the room stays below about 40 lux for 2 minutes, and light when it
+    stays above about 150 lux for 2 minutes, so a passing shadow does nothing.
+  - A hand-picked Light or Dark still wins. If the sensor stops answering, the clock takes
+    over.
+  - The thresholds are `light_dark_below_lux`, `light_light_above_lux` and
+    `light_wait_seconds` in `settings.json`.
+  - Without a sensor the option does not appear.
+- **Tray.** Click the icon to show or hide the widget. Right-click for:
+  - Light / Auto / Dark mode;
+  - Widget (show or hide, mini mode, keep on top);
+  - Options:
+    - *Wait for full-screen apps* (on by default). A scheduled switch waits while a
+      full-screen app, game or presentation is in front, and happens when you leave it.
+      Clicking Light / Auto / Dark yourself always switches at once.
+    - *Glass animation* (on by default). Turns the moving glass on or off. It also stays
+      still when Windows' *Animation effects* is off.
+    - *Pause glass on battery* (on by default). The glass animation stops while unplugged.
+    - *Dark mode in battery saver* (off by default). In Auto, battery saver switches to
+      dark. This helps most on OLED screens.
+  - Glass colour: mono, red, orange, yellow, green, blue, indigo or violet. Each is pale,
+    bright glass in light mode and deep glass in dark mode.
+  - Open logs folder;
+  - Settings...;
+  - Exit.
+
+  Right-clicking the widget gives mini mode, keep on top, glass colour, Settings and hide
+  to tray.
+- **Theme packs.** Pick one from the colour panel (the theme button or Ctrl+C, then theme) or Tray > Theme.
+  - **Applying a theme:** it recolours the whole widget from its `theme.json` and
+    equips its light and dark wallpapers.
+  - **Removing it:** choosing *None* brings back your glass colour and your earlier
+    wallpaper setup.
+  - **Included:** Summer and Winter, in `Themes\` beside the exe.
+  - **Making your own:** add a folder with a `theme.json` (copy one of the included
+    ones) and its two pictures. It appears the next time the theme list opens.
+  - **Swapping a wallpaper:** to swap a theme's wallpaper, replace its picture and
+    keep the file name, or change the name in `theme.json`.
+- **Keyboard shortcuts** (only while the widget has focus, so other apps keep their own):
+  - Ctrl+1, Ctrl+2, Ctrl+3: Light, Auto, Dark.
+  - Ctrl+C: opens or closes the glass colour panel below the widget: the eight colours
+    and a theme list, which is empty for now.
+  - Ctrl+M: mini mode on or off.
+- **Escape.** Once closes Settings or the colour panel, or hides the widget if Settings are closed. Twice
+  within about half a second exits luiimu. luiimu must have focus.
+- **Glass motion.** A soft light sweeps across the glass at about 15 fps, and a click
+  plays a brief wash and edge glint at about 60 fps. Motion stops while the widget is hidden. It is also
+  off when Windows' *Animation effects* is off (Settings > Accessibility > Visual effects),
+  or when Tray > Options > *Glass animation* is off.
+
+## Files it writes
+
+- `Logs\luiimu.log` beside the exe, or `%LOCALAPPDATA%\luiimu\Logs` if that folder is
+  read-only. It records each switch with timings, along with Qt warnings and Python errors.
+- `%LOCALAPPDATA%\luiimu\wallpaper-before.*` is the private copy of your desktop
+  picture. `wallpaper-dim-*.jpg` is the dimmed copy. `wallpapers\` holds copies of the
+  built-in pictures you have used.
+- `Logs\crash.log` gets one line per launch. If luiimu ever disappears, the stack trace of
+  the native crash is below the last of those lines. Please send that file.
+- `%LOCALAPPDATA%\luiimu\settings.json` holds the times, layout, held mode, `switch_method`,
+  `glass_motion`, the two wallpapers, and the remembered desktop. A damaged file falls back to defaults instead of crashing.
+
+## Icon
+
+The exe and its shortcuts use the same half disc as the tray. `assets/icon.ico` is generated
+by `py tools/make_icon.py`. If Explorer still shows the old icon on an existing shortcut,
+delete and re-create the shortcut, or run `ie4uinit.exe -show` to refresh Windows' icon
+cache.
+
+## Still to check on Windows
+
+These cannot be tested from outside Windows:
+
+- [ ] A full day: the 7 PM and 7 AM transitions happen on their own.
+- [ ] Sleep across a transition, then wake: the theme corrects within a few seconds.
+- [ ] Choose Dark during the day and restart luiimu: it is still held until 7 PM.
+- [ ] Change the times in Settings, save, and restart: the new times are kept.
+- [ ] Start with Windows on, sign out and back in: luiimu starts with the widget hidden.
+- [ ] The widget looks right at 125% and 150% display scaling.
+- [ ] Wallpaper switcher on: the desktop shows the current mode's picture. At the next switch it
+      changes. Turn it off and save: your original desktop comes back, with the same fit.
+- [ ] The same with a solid-colour desktop: turning the switcher off gives the solid colour back.
+- [ ] Dim 40%, dark mode: the desktop shows a darker copy of your wallpaper. Light mode: the
+      original is back.
+- [ ] Full screen: start a full-screen video or game just before a scheduled switch. The
+      theme waits, and switches when you leave full screen.
+- [ ] Unplug a laptop: the glass stops moving. Battery saver with *Dark mode in battery
+      saver* on: Auto goes dark.
+- [ ] Light sensor (if your PC has one): *follow room light* appears in Settings. Cover the
+      sensor for 2 minutes and Auto goes dark.
+- [ ] Glass colours: each colour from the tray, in both modes.
+- [ ] The new exe icon shows on the exe, the Start menu and the taskbar.
+- [ ] Task Manager shows luiimu near 0% CPU while the widget sits idle.
+- [ ] *choose* opens the picker beside the widget; clicking outside it closes it. Your
+      Pictures show up, the search filters them, and a built-in pair sets both modes.
+- [ ] A built-in picture fills a 4K and a 1080p screen sharply.
+- [ ] Tray > Theme > Winter: the widget turns icy blue and the desktop shows the
+      winter picture for the current mode. Theme > None: your colour and wallpaper return.
+- [ ] With the widget focused: Ctrl+1/2/3 switch modes, Ctrl+C opens the colour panel,
+      Ctrl+M toggles mini mode. In another app, Ctrl+C still copies.
