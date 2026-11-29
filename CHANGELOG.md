@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.8.2
+
+- Removed desktop auto-scroll and its global shortcut. Firefox can now receive Ctrl+Space for Luiimu Smooth Scroll.
+
 ## 2.8.1
 
 - Auto-scroll sends high-resolution wheel increments at a steady cadence for smoother

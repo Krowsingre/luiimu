@@ -1,4 +1,4 @@
-# luiimu 2.8.1
+# luiimu 2.8.2
 
 Automatic light/dark transitions for Windows 11, with a frosted-glass widget, a tray icon
 settings built into the widget, and optional light and dark wallpapers.
@@ -32,20 +32,6 @@ Command line:
 - `luiimu.exe --switch dark` (or `light`) switches once and exits, with no window. Add
   `--method classic`, `atomic` or `system-first` to choose how.
 - `py -m luiimu.bench` runs the switch benchmark.
-
-## Auto-scroll
-
-Enable Auto-scroll from the tray menu under **Auto-scroll → Auto-scroll settings**.
-Click in the page or pane you want to read, leave the pointer over it, and press
-**Ctrl+Space** to start. Press the same shortcut to stop. You can also start
-from the tray and have three seconds to focus the target and position the pointer.
-Settings offer alternate shortcuts, five speeds, both directions, and the option
-to stop when you scroll manually. Changes take effect on the next start.
-
-Auto-scroll stops when the target changes or the pointer moves. If inactive-window
-scrolling is off in Windows, click directly inside the intended pane first so it
-receives keyboard focus. Luiimu sends small, frequent high-resolution wheel
-increments. Apps that combine them into full wheel steps can still scroll in jumps. Windows can block input into elevated apps or protected desktops.
 
 ## How it behaves
 
