@@ -131,6 +131,10 @@ class Engine:
         self.underruns = 0
         self.blocks_out = 0
         self.events: dict[str, float] = {}    # command -> seconds until it was heard
+        self.callback_events: dict[str, float] = {}   # command -> seconds until generated
+        # Audio the device holds after a callback returns (its buffer); the backend sets it.
+        # Heard = when the callback ran + where in its buffer the change lands + this.
+        self.output_latency_s = 0.0
         self._asked: dict[str, float] = {}
         self._pending: np.ndarray | None = None
         self._pending_at = 0
@@ -244,19 +248,27 @@ class Engine:
         return out
 
     def _apply_gate(self, out: np.ndarray) -> None:
+        """Ramp the gate and master volume over at most GATE_RAMP_S of samples, then hold
+        the new gain for the rest of the buffer."""
         n = len(out)
-        step = n / (GATE_RAMP_S * RATE)
+        ramp = max(1, int(round(GATE_RAMP_S * RATE)))
+        step = n / ramp                                  # how far one buffer can move
         g0, m0 = self.gate, self.master
         g1 = g0 + max(-step, min(step, self.gate_target - g0))
         m1 = m0 + max(-step, min(step, self.master_target - m0))
         self.gate, self.master = g1, m1
-        out *= np.linspace(g0 * m0, g1 * m1, n, dtype=np.float32)[:, None]
+        r = min(n, ramp)
+        gains = np.full(n, g1 * m1, dtype=np.float32)
+        gains[:r] = np.linspace(g0 * m0, g1 * m1, r, dtype=np.float32)
+        out *= gains[:, None]
         now = time.perf_counter()
         for name, asked in list(self._asked.items()):
-            heard = (name == "mute" and g1 == 0) or (name == "unmute" and g1 == 1) or \
+            done = (name == "mute" and g1 == 0) or (name == "unmute" and g1 == 1) or \
                 (name == "volume" and m1 != m0)
-            if heard:
-                self.events[name] = now - asked
+            if done:
+                self.callback_events[name] = now - asked
+                lands = (r if name != "volume" else 0) / RATE
+                self.events[name] = now - asked + lands + self.output_latency_s
                 del self._asked[name]
 
 

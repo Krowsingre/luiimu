@@ -3,8 +3,9 @@ before any music goes into luiimu. Synthetic stems only."""
 import sys
 from pathlib import Path
 
-import numpy as np
 import pytest
+
+np = pytest.importorskip("numpy")      # the prototype needs NumPy; the app doesn't
 
 pytestmark = pytest.mark.unit
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "prototypes" / "music"))
@@ -87,3 +88,25 @@ def test_layers_of_different_lengths_fall_back_to_the_base_layer(stems, tmp_path
     make_stems.write(short, make_stems.tone((440.0,), 1.0, 0.5))
     s = engine.LayerSet.load([stems / "day-1.wav", short])
     assert len(s.layers) == 1
+
+
+def test_the_gate_ramp_lasts_10_ms_even_in_a_long_buffer():
+    e = engine.Engine.__new__(engine.Engine)
+    e.gate = e.master = e.gate_target = e.master_target = 1.0
+    e._asked, e.events, e.callback_events, e.output_latency_s = {}, {}, {}, 0.0
+    out = np.ones((4800, engine.CHANNELS), np.float32)
+    e.gate_target = 0.0
+    e._apply_gate(out)
+    ramp = int(round(engine.GATE_RAMP_S * engine.RATE))
+    assert out[ramp:].max() == 0.0 and out[0, 0] == 1.0     # silent after 10 ms
+
+
+def test_heard_latency_counts_the_device_buffer():
+    import time as _t
+    e = engine.Engine.__new__(engine.Engine)
+    e.gate = e.master = e.gate_target = e.master_target = 1.0
+    e.events, e.callback_events, e.output_latency_s = {}, {}, 0.1
+    e._asked = {"mute": _t.perf_counter()}
+    e.gate_target = 0.0
+    e._apply_gate(np.ones((1024, engine.CHANNELS), np.float32))
+    assert e.events["mute"] >= e.callback_events["mute"] + 0.1

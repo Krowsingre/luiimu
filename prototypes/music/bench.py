@@ -74,6 +74,7 @@ class MiniaudioOutput:
         self.dev = miniaudio.PlaybackDevice(output_format=miniaudio.SampleFormat.FLOAT32,
                                             nchannels=engine.CHANNELS,
                                             sample_rate=engine.RATE, buffersize_msec=100)
+        e.output_latency_s = 0.100                   # the device buffer asked for above
 
     def start(self):
         def gen():
@@ -118,6 +119,7 @@ class QtOutput:
         self.source.open(QIODevice.OpenModeFlag.ReadOnly)
         self.sink = QAudioSink(QMediaDevices.defaultAudioOutput(), fmt)
         self.sink.setBufferSize(int(engine.RATE * 0.1) * 4 * engine.CHANNELS)
+        e.output_latency_s = 0.100
 
     def start(self):
         self.sink.start(self.source)
@@ -211,7 +213,9 @@ def run_backend(name, stems: Path, seconds: float) -> dict:
     wait(out, 0.3)
     e.set_volume(80)
     wait(out, 0.5)
+    # Heard: includes the device's own buffer (output_latency_s), not only the callback.
     r["mute_ms"] = 1000 * e.events.get("mute", float("inf"))
+    r["mute_callback_ms"] = 1000 * e.callback_events.get("mute", float("inf"))
     r["volume_ms"] = 1000 * e.events.get("volume", float("inf"))
     r["underruns"] = e.underruns
     r["blocks"] = e.blocks_out
