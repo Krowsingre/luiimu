@@ -16,7 +16,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 APP_NAME = "luiimu"
-APP_VERSION = "2.10.0"
+APP_VERSION = "2.11.0"
 
 LIGHT, DARK = "light", "dark"
 # Glass colours: mono plus the rainbow. Each is drawn brighter in light mode, deeper in dark.

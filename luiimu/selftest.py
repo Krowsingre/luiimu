@@ -142,6 +142,14 @@ def _check_schedule():
     return f"zoneinfo rules ok; Windows zone {zone.key()[0]} matches"
 
 
+def _check_places():
+    """The bundled places list is readable and searchable (no network)."""
+    from . import places
+    found = places.search("tokyo")
+    assert found and found[0].cc == "JP", found[:1]
+    return f"{len(places.load())} places"
+
+
 CHECKS = (
     ("assets", lambda tmp: _check_assets()),
     ("fonts", lambda tmp: _check_fonts()),
@@ -153,6 +161,7 @@ CHECKS = (
     ("theme-result", lambda tmp: _check_theme_result()),
     ("updater", lambda tmp: _check_updater()),
     ("schedule", lambda tmp: _check_schedule()),
+    ("places", lambda tmp: _check_places()),
 )
 
 

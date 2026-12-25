@@ -551,3 +551,24 @@ def local_zone():
     except (OSError, AttributeError):
         log.exception("Windows time zone unavailable; using Python's")
         return None
+
+
+def region_code() -> str:
+    """The Windows Region setting's two-letter country code ("US"), or "". This reads
+    Settings > Time & language > Region, not location services."""
+    if not IS_WINDOWS:
+        return ""
+    try:
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.GetUserGeoID.argtypes = [ctypes.c_uint32]
+        k.GetUserGeoID.restype = ctypes.c_long
+        k.GetGeoInfoW.argtypes = [ctypes.c_long, ctypes.c_uint32, ctypes.c_wchar_p,
+                                  ctypes.c_int, ctypes.c_uint16]
+        k.GetGeoInfoW.restype = ctypes.c_int
+        geo = k.GetUserGeoID(16)                      # GEOCLASS_NATION
+        buf = ctypes.create_unicode_buffer(8)
+        if geo == -1 or not k.GetGeoInfoW(geo, 4, buf, len(buf), 0):     # GEO_ISO2
+            return ""
+        return buf.value
+    except (OSError, AttributeError):
+        return ""

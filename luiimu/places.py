@@ -25,6 +25,7 @@ class Place:
     lat: float
     lon: float
     population: int = 0
+    cc: str = ""            # ISO country code
 
     @property
     def label(self) -> str:
@@ -49,7 +50,8 @@ def load() -> list[tuple[str, Place]]:
             text = gzip.decompress(resource("places.csv.gz").read_bytes()).decode("utf-8")
             for row in csv.DictReader(io.StringIO(text)):
                 p = Place(int(row["geonameid"]), row["name"], row["region"], row["country"],
-                          float(row["lat"]), float(row["lon"]), int(row["population"]))
+                          float(row["lat"]), float(row["lon"]), int(row["population"]),
+                          row["cc"])
                 out.append((fold(row["name"]) + "\n" + fold(row["ascii"]), p))
         except (OSError, ValueError, KeyError):
             log.exception("Places list unreadable; only typed coordinates will work")
@@ -71,8 +73,8 @@ def parse_coords(text: str) -> Place | None:
 
 
 def search(text: str, limit: int = 8, country: str = "") -> list[Place]:
-    """Up to `limit` places whose name (or a word of it) starts with `text`. Places in
-    `country` (the Windows region's name) come first when the query is empty."""
+    """Up to `limit` places whose name (or a word of it) starts with `text`. With an
+    empty query, the largest places in `country` (the Windows region's ISO code)."""
     point = parse_coords(text)
     if point is not None:
         return [point]
@@ -81,7 +83,7 @@ def search(text: str, limit: int = 8, country: str = "") -> list[Place]:
     if not q:
         if not country:
             return []
-        return [p for _k, p in places if p.country == country][:limit]
+        return [p for _k, p in places if p.cc == country][:limit]
     starts, words = [], []
     for key, p in places:
         if any(k.startswith(q) for k in key.split("\n")):

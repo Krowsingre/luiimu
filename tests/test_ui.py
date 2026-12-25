@@ -17,7 +17,8 @@ pytestmark = pytest.mark.qt
 VALUES = {"light_at": "07:00", "dark_at": "19:00", "startup": False, "wallpaper_switch": False,
           "light_wallpaper": "", "dark_wallpaper": "", "dim": 0, "follow_light": False,
           "update_on_launch": True, "alt_enabled": False, "alt_days": [5, 6],
-          "alt_light_at": "09:00", "alt_dark_at": "20:00"}
+          "alt_light_at": "09:00", "alt_dark_at": "20:00", "sun_enabled": False,
+          "sun_light_offset_min": 0, "sun_dark_offset_min": 0}
 
 
 @pytest.fixture(scope="module")
@@ -346,10 +347,19 @@ def test_settings_rows_follow_one_spacing_scale(app):
             assert nxt - (top + h) == w.GAP
         assert next_divider - (rows[-1][0] + rows[-1][1]) == w.INSET
 
-    for sensor, alt in ((False, False), (True, False), (False, True), (True, True)):
+    import itertools
+    for sensor, alt, sun, adjust in itertools.product((False, True), repeat=4):
         w.settings_sensor, w.settings_alt = sensor, alt
+        w.settings_sun, w.settings_sun_adjust = sun, adjust
         w._layout()
-        schedule = [(w.FIELD_TOPS[0], w.ROW), (w.FIELD_TOPS[1], w.ROW), (w.ALT_TOP, w.ROW)]
+        schedule = [(w.SUN_TOP, w.ROW)]
+        if sun:
+            schedule += [(w.PLACE_TOP, w.ROW), (w.TODAY_TOP, w.ROW), (w.ADJUST_TOP, w.ROW)]
+            if adjust:
+                schedule += [(w.OFFSET_TOPS[0], w.ROW), (w.OFFSET_TOPS[1], w.ROW)]
+        else:
+            schedule += [(w.FIELD_TOPS[0], w.ROW), (w.FIELD_TOPS[1], w.ROW)]
+        schedule.append((w.ALT_TOP, w.ROW))
         if alt:
             schedule += [(w.DAYS_TOP, w.ROW), (w.ALT_FIELD_TOPS[0], w.ROW),
                          (w.ALT_FIELD_TOPS[1], w.ROW)]
@@ -674,4 +684,38 @@ def test_weekday_times_must_differ_and_need_a_day(app):
     w.clicked("day_5")                                  # no day left
     w._save_integrated_settings()
     assert saved[-1]["alt_enabled"] is False
+    w.close()
+
+
+def test_follow_sunrise_and_sunset(app):
+    w = ui.FlowWidget(False, False)
+    w.sun_preview = lambda lat, lon, lo, do: f"light {lo} · dark {do}"
+    w.show()
+    w.begin_settings(dict(VALUES))
+    w._settings_animation.stop()
+    at_progress(w, 1.0)
+    w.clicked("sun_enabled")
+    assert w.place_field.isVisible() and not w.light_field.isVisible()
+    assert not w.light_offset_field.isVisible()
+    saved = []
+    w.settings_saved.connect(saved.append)
+    w._save_integrated_settings()
+    assert not saved and w.settings_error == "choose a place"
+    w._place_typed("newark")
+    assert w.place_results[0].label == "Newark, New Jersey, United States"
+    w._place_chosen("Newark, New Jersey, United States")
+    w.clicked("sun_adjust")
+    assert w.light_offset_field.isVisible() and w.dark_offset_field.isVisible()
+    card = w.card()
+    for name, rect in w.areas().items():
+        assert card.contains(rect), name
+    w.light_offset_field.edit.setValue(15)
+    w.dark_offset_field.edit.setValue(-30)
+    assert w.light_offset_field.edit.text() == "+15 min"
+    assert w.sun_today_text() == "light 15 · dark -30"
+    w._save_integrated_settings()
+    v = saved[-1]
+    assert v["sun_enabled"] and v["sun_place_label"] == "Newark, New Jersey, United States"
+    assert (round(v["sun_lat"], 2), round(v["sun_lon"], 2)) == (40.74, -74.17)
+    assert (v["sun_light_offset_min"], v["sun_dark_offset_min"]) == (15, -30)
     w.close()

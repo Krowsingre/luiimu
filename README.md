@@ -1,4 +1,4 @@
-# luiimu 2.10.0
+# luiimu 2.11.0
 
 Automatic light/dark transitions for Windows 11, with a frosted-glass widget, a tray icon
 settings built into the widget, and optional light and dark wallpapers.
@@ -52,6 +52,8 @@ Python + PySide6 + PyInstaller. The code is split by job:
 | File | Job |
 | --- | --- |
 | `luiimu/core.py` | Settings, the decision (what the theme should be now) and logging. Pure Python, unit tested. |
+| `luiimu/sun.py` | Sunrise and sunset (NOAA equations) as one light/dark timeline, with offsets. |
+| `luiimu/places.py` | Search the bundled places list (`assets/places.csv.gz`, built by `tools/make_places.py`). |
 | `luiimu/schedule.py` | The schedule as transitions at UTC instants: weekday schedules, clock changes, the status text. |
 | `luiimu/windows.py` | The only code that touches Windows: the theme switch, wallpaper, start with Windows, the animation setting. |
 | `luiimu/ui.py` | The widget, its built-in Settings panel and the painted glass. |
@@ -104,6 +106,12 @@ Command line:
 - **Schedule.** Light at 7:00 AM and dark at 7:00 PM by default. Either time can come
   first in the day. *Different times on some days* gives the days you tick (Saturday and
   Sunday to start with) their own times.
+- **Sunrise and sunset.** *Follow sunrise and sunset* replaces the two times with a place
+  (search ~34,000 towns, or type "lat, lon") and today's light and dark times. *Adjust
+  timing* moves each switch up to two hours either way. Days with different times keep
+  their fixed times. Near the poles, a day the sun never rises stays dark; offsets that
+  leave no daylight keep the day dark too. Nothing goes online: the places list and the
+  maths (NOAA's solar equations) are built in.
 - **Clock changes.** Each time is turned into a moment in UTC once, so the hour that
   repeats when the clocks go back can't undo a switch, and a time inside the skipped hour
   happens when that hour ends.
@@ -246,6 +254,11 @@ Command line:
 - `%LOCALAPPDATA%\luiimu\settings.json` holds the times, layout, held mode, `switch_method`,
   `glass_motion`, the two wallpapers, and the remembered desktop. A damaged file falls back to defaults instead of crashing.
 
+## Credits
+
+Places: [GeoNames](https://www.geonames.org/) (cities with 15,000 people or more),
+licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
 ## Icon
 
 The exe and its shortcuts use the same half disc as the tray. `assets/icon.ico` is generated
@@ -260,6 +273,8 @@ These cannot be tested from outside Windows:
 - [ ] A full day: the 7 PM and 7 AM transitions happen on their own.
 - [ ] Different times on some days: tick today, set times a minute or two ahead, save:
       the switch happens at the new time, and the status names tomorrow when it should.
+- [ ] Follow sunrise and sunset: search your town, check *today* against a weather site,
+      and watch one sunset switch happen.
 - [ ] Change the Windows time zone while luiimu runs: the status line follows within a
       few seconds.
 - [ ] Sleep across a transition, then wake: the theme corrects within a few seconds.
