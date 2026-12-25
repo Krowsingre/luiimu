@@ -1,4 +1,9 @@
+import pytest
+
 from luiimu.glass_motion import frame_at, smoothstep
+
+pytestmark = pytest.mark.unit
+
 
 def test_smoothstep_bounds():
     assert smoothstep(-10) == 0

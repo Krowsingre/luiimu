@@ -12,6 +12,8 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 from luiimu import ui  # noqa: E402
 from luiimu.core import DARK, LIGHT  # noqa: E402
 
+pytestmark = pytest.mark.qt
+
 VALUES = {"light_at": "07:00", "dark_at": "19:00", "startup": False, "wallpaper_switch": False,
           "light_wallpaper": "", "dark_wallpaper": "", "dim": 0, "follow_light": False}
 
@@ -566,3 +568,17 @@ def test_theme_button_opens_and_closes_the_colour_panel(widget):
     widget.grab()
     widget.clicked("theme_button")
     assert not widget.settings_open
+
+
+def test_paused_wallpaper_shows_resume_and_clicking_it_asks(widget):
+    widget.toggle_colors()
+    at_progress(widget, 1.0)
+    assert "wallpaper_resume" not in widget.areas()
+    asked = []
+    widget.wallpaper_resume_requested.connect(lambda: asked.append(True))
+    widget.set_wallpaper_paused(True)
+    assert "wallpaper_resume" in widget.areas()
+    img = QImage(widget.size(), QImage.Format.Format_ARGB32)
+    widget.render(img)
+    widget.clicked("wallpaper_resume")
+    assert asked == [True]

@@ -1,8 +1,14 @@
 """Run with:  py -m pytest tests   (works on any OS; no Windows calls)."""
-from datetime import datetime, time
+import json
+from datetime import datetime, time, timezone
 
-from luiimu.core import (DARK, LIGHT, Settings, decide, format_clock, load_settings,
-                         make_override, next_transition, save_settings, scheduled_theme)
+import pytest
+
+from luiimu.core import (DARK, LIGHT, Settings, backup_path, decide, format_clock,
+                         load_settings, make_override, next_transition, override_end,
+                         save_settings, scheduled_theme)
+
+pytestmark = pytest.mark.unit
 
 L, D = time(7, 0), time(19, 0)
 
@@ -35,7 +41,8 @@ def test_next_transition_rolls_to_tomorrow():
 def test_override_lasts_until_next_transition_then_expires():
     s = Settings()
     s.override = make_override(at(10), s, DARK)      # dark during the day
-    assert s.override["until"] == "2026-10-13T19:00"
+    assert s.override["until_utc"].endswith("Z")
+    assert override_end(s.override) == at(19)
     d = decide(at(18, 59), s)
     assert (d.theme, d.auto, d.override_expired) == (DARK, False, False)
     d = decide(at(19, 0), s)
@@ -52,7 +59,7 @@ def test_override_survives_sleep_past_its_end():
 def test_settings_round_trip_and_bad_values(tmp_path):
     path = tmp_path / "settings.json"
     s = Settings(light_at="06:30", dark_at="20:15", widget_x=40, widget_y=50, widget_pinned=True)
-    s.override = {"theme": DARK, "until": "2026-10-13T20:15"}
+    s.override = {"theme": DARK, "until_utc": "2026-10-13T20:15:00Z"}
     save_settings(s, path)
     assert load_settings(path) == s
 
@@ -63,6 +70,7 @@ def test_settings_round_trip_and_bad_values(tmp_path):
         ("07:00", "19:00", None, None)
 
     path.write_text("not json", encoding="utf-8")
+    backup_path(path).unlink()
     assert load_settings(path) == Settings()
 
 
@@ -97,7 +105,6 @@ def test_room_light_waits_before_changing_its_mind():
 
 
 def test_new_settings_are_validated(tmp_path):
-    import json
     path = tmp_path / "settings.json"
     path.write_text(json.dumps({"dim_dark_wallpaper": 47, "glass_color": "plaid",
                                 "light_dark_below_lux": 25, "hold_fullscreen": "yes"}))
@@ -107,7 +114,6 @@ def test_new_settings_are_validated(tmp_path):
 
 
 def test_settings_from_2_4_carry_over(tmp_path):
-    import json
     path = tmp_path / "settings.json"
     path.write_text(json.dumps({"wallpaper_switch": True, "light_wallpaper": "a.jpg"}))
     s = load_settings(path)
@@ -115,3 +121,99 @@ def test_settings_from_2_4_carry_over(tmp_path):
     path.write_text(json.dumps({"wallpaper_switch": True,
                                 "wallpaper_before": {"path": "x.jpg", "style": {}, "copy": ""}}))
     assert load_settings(path).wallpaper_active is True     # 2.4 had replaced the desktop
+
+
+# ---------------------------------------------------------------- 2.8.3: settings and time
+
+def test_a_2_8_2_override_is_migrated_to_utc(tmp_path):
+    path = tmp_path / "settings.json"
+    local = datetime(2026, 12, 25, 19, 0)
+    path.write_text(json.dumps({"override": {"theme": "dark", "until": "2026-12-25T19:00"}}))
+    ov = load_settings(path).override
+    assert set(ov) == {"theme", "until_utc"} and ov["until_utc"].endswith("Z")
+    assert override_end(ov) == local
+
+
+def test_an_override_with_an_offset_no_longer_crashes_the_schedule(tmp_path):
+    """Reproduced in the audit: 2.8.2 accepted this, then raised TypeError every beat."""
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"override": {"theme": "dark",
+                                             "until": "2099-01-01T10:00+02:00"}}))
+    s = load_settings(path)
+    assert s.override == {"theme": "dark", "until_utc": "2099-01-01T08:00:00Z"}
+    d = decide(datetime(2098, 6, 1, 12), s)
+    assert (d.theme, d.auto) == (DARK, False)
+
+
+@pytest.mark.parametrize("override", [
+    {"theme": "dark", "until": "soon"},
+    {"theme": "dark", "until_utc": "2099-01-01T10:00"},        # no offset
+    {"theme": "dark", "until_utc": "2099-01-01T10:00Z", "extra": 1},
+    {"theme": "purple", "until_utc": "2099-01-01T10:00Z"},
+    "dark", 7, None,
+])
+def test_bad_overrides_are_dropped(tmp_path, override):
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"override": override, "light_at": "06:00"}))
+    s = load_settings(path)
+    assert s.override is None and s.light_at == "06:00"     # the rest is kept
+
+
+@pytest.mark.parametrize("key, value", [
+    ("dim_dark_wallpaper", True),                 # bool is not an int here
+    ("light_wait_seconds", False),
+    ("widget_x", True),
+    ("light_dark_below_lux", float("nan")),
+    ("light_light_above_lux", float("inf")),
+    ("light_dark_below_lux", True),
+    ("light_dark_below_lux", -5),
+    ("theme_saved_wallpapers", {"light_wallpaper": 3}),
+    ("theme_saved_wallpapers", [1, 2]),
+    ("wallpaper_before", {"path": 4}),
+    ("switch_method", "turbo"),
+    ("glass_motion", 1),
+    ("theme", None),
+])
+def test_each_bad_value_falls_back_to_its_default(tmp_path, key, value):
+    path = tmp_path / "settings.json"
+    text = json.dumps({key: value, "dark_at": "21:00"}).replace("NaN", "NaN")
+    path.write_text(text)
+    s = load_settings(path)
+    assert getattr(s, key) == getattr(Settings(), key)
+    assert s.dark_at == "21:00"
+
+
+def test_a_damaged_settings_file_falls_back_to_the_last_good_copy(tmp_path):
+    path = tmp_path / "settings.json"
+    s = Settings(light_at="05:30", wallpaper_switch=True)
+    save_settings(s, path)
+    assert backup_path(path).is_file()
+    path.write_text("{ half a file", encoding="utf-8")
+    assert load_settings(path) == s
+    path.unlink()                                  # missing: the copy is used too
+    assert load_settings(path) == s
+
+
+def test_override_end_is_local_time():
+    ov = {"theme": "dark", "until_utc": "2099-06-01T12:00:00Z"}
+    expected = datetime(2099, 6, 1, 12, tzinfo=timezone.utc).astimezone().replace(tzinfo=None)
+    assert override_end(ov) == expected
+
+
+@pytest.mark.parametrize("point", ["before:settings.json", "after:settings.json"])
+def test_a_crash_while_saving_leaves_a_readable_file(tmp_path, point):
+    from luiimu import faults
+    path = tmp_path / "settings.json"
+    old, new = Settings(light_at="06:00"), Settings(light_at="08:00")
+    save_settings(old, path)
+
+    def hook(name):
+        if name == point:
+            raise faults.SimulatedCrash(name)
+    faults.install(hook)
+    try:
+        with pytest.raises(faults.SimulatedCrash):
+            save_settings(new, path)
+    finally:
+        faults.install(None)
+    assert load_settings(path) in (old, new)

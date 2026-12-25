@@ -701,6 +701,7 @@ class FlowWidget(GlassWindow):
     color_chosen = Signal(str)
     theme_chosen = Signal(str)               # a theme's slug, or "" for none
     themes_requested = Signal()
+    wallpaper_resume_requested = Signal()    # "resume switching" after an outside change
 
     EXPANDED = (320, 130)
     COLLAPSED = (232, 64)
@@ -769,6 +770,7 @@ class FlowWidget(GlassWindow):
         self.theme, self.theme_palette = "", None
         self.theme_names: list[tuple[str, str]] = []    # (slug, name), set by the app
         self.settings_wallpapers = {LIGHT: "", DARK: ""}
+        self.wallpaper_paused = False            # you changed the wallpaper outside luiimu
         # The saved settings, as the app last gave them: each panel edits its own
         # part and saves the rest unchanged.
         self.values = {"light_at": "07:00", "dark_at": "19:00", "startup": False,
@@ -916,6 +918,9 @@ class FlowWidget(GlassWindow):
             for i, name in enumerate(GLASS_COLORS):
                 areas["color_" + name] = self.swatch_box(i)
             areas["theme"] = self.box(186, base + self.THEME_TOP, 118, self.ROW)
+            if self.wallpaper_paused:
+                areas["wallpaper_resume"] = self.box(232, base + self.WALL_CAPTION_TOP - 6,
+                                                     72, 24)
             areas.update({
                 "wallpaper_switch": self.box(16, base + self.WALL_SWITCH_TOP, 288, self.ROW2),
                 "choose_" + LIGHT: self.choose_box(LIGHT),
@@ -969,6 +974,8 @@ class FlowWidget(GlassWindow):
         elif name == "follow_light":
             self.settings_follow_light = not self.settings_follow_light
             self.update()
+        elif name == "wallpaper_resume":
+            self.wallpaper_resume_requested.emit()
         elif name == "wallpaper_switch":
             self.settings_wallpaper_switch = not self.settings_wallpaper_switch
             self._clear_settings_error()
@@ -1028,6 +1035,11 @@ class FlowWidget(GlassWindow):
         self._settings_animation.setStartValue(self.settings_progress)
         self._settings_animation.setEndValue(1.0)
         self._settings_animation.start()
+
+    def set_wallpaper_paused(self, paused: bool):
+        if paused != self.wallpaper_paused:
+            self.wallpaper_paused = paused
+            self.update()
 
     def set_values(self, values: dict):
         """The saved settings (see begin_settings). Kept so either panel can save."""
@@ -1444,13 +1456,22 @@ class FlowWidget(GlassWindow):
         left = Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft
         # Background / wallpaper
         self._divider(p, base + self.WALL_DIVIDER)
-        self._caption(p, self.box(16, base + self.WALL_CAPTION_TOP, 288, 12),
-                      "background / wallpaper")
+        cap = self.box(16, base + self.WALL_CAPTION_TOP, 288, 12)
+        self._caption(p, cap, "background / wallpaper")
+        if self.wallpaper_paused:
+            r = self.box(232, base + self.WALL_CAPTION_TOP - 6, 72, 24)
+            if self.hot == "wallpaper_resume":
+                hover = QPainterPath()
+                hover.addRoundedRect(r, u(8), u(8))
+                p.fillPath(hover, pal.hover)
+            self._caption(p, cap.adjusted(0, 0, -u(6), 0), "resume",
+                          Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight)
         self._label_row(p, base + self.DIM_TOP, 192, "dim wallpaper in dark mode",
                         "while switching is off")
         top = base + self.WALL_SWITCH_TOP
         self._label_row(p, top, 236, "switch backgrounds with mode",
-                        "presets remain saved when off")
+                        "paused: changed outside luiimu" if self.wallpaper_paused
+                        else "presets remain saved when off")
         self._toggle_row(p, top, self.ROW2, self.settings_wallpaper_switch)
 
         p.save()

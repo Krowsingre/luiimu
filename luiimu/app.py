@@ -7,18 +7,23 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, Qt, QtMsgType, QTimer, qInstallMessageHandler
+from PySide6.QtCore import QEvent, QObject, Qt, QtMsgType, QTimer, Signal, qInstallMessageHandler
 from PySide6.QtGui import QIcon
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon, QMenu
 
-from . import imaging, themes, wallpapers, windows
+from . import desktop, imaging, themes, wallpapers, windows
 from .core import (APP_VERSION, DARK, GLASS_COLORS, LIGHT, RoomLight, data_dir, decide,
                    format_clock, load_settings, log, make_override, resource, save_settings,
                    setup_logging, wallpaper_for)
 from .ui import FlowWidget, load_fonts, tray_icon
 
 HEARTBEAT_MS = 2000          # cheap: one registry read and some date maths
+SWITCH_RETRY_S = (5, 15, 60, 300)       # a failed theme write, then every 5 minutes
+BROADCAST_RETRY_MS = (1000, 5000, 30000)  # registry written, but the announcement failed
+WALLPAPER_NOTICE = ("luiimu will replace your desktop picture and put yours back when you "
+                    "turn this off.\n\nIf your desktop is a slideshow or Windows Spotlight, "
+                    "luiimu may put back a still picture instead.")
 ESCAPE_WINDOW_MS = 450       # second Escape within this exits
 INSTANCE_NAME = f"luiimu-{getpass.getuser()}"
 
@@ -52,20 +57,38 @@ class EscapeKeys(QObject):
 
 
 class Luiimu(QObject):
-    def __init__(self, app: QApplication, start_hidden: bool, log_dir):
+    desktop_event = Signal(object)         # from the desktop worker, delivered on the Qt thread
+
+    def __init__(self, app: QApplication, start_hidden: bool, log_dir, services=None,
+                 confirm=None):
+        """services: luiimu.windows (the default) or a stand-in such as
+        luiimu.fakes.FakeWindows. confirm(text) -> bool asks before luiimu first
+        replaces the desktop picture."""
         super().__init__()
         self.app, self.log_dir = app, log_dir
+        self.w = services or windows
+        self.confirm = confirm or self._ask
         self.s = load_settings()
-        self.acted_on: str | None = None   # last theme the schedule/override asked for
+        # requested: what the schedule or you want. applied: the last request Windows
+        # confirmed. A failed switch is retried; it is never counted as done.
+        self.applied: str | None = None
+        self.failed: str | None = None     # request that failed, waiting to retry
+        self.failures = 0
+        self.retry_at = 0.0                # time.monotonic() of the next retry
+        self.warned_for: str | None = None
+        self.broadcast_tries = 0
         self.shown: tuple | None = None    # last state drawn, to avoid needless repaints
         self.last_beat = datetime.now()
         self.force_next = False            # a click switches even during full screen
         self.held: str | None = None       # theme waiting for full screen to end
-        self.power = windows.power_status()
-        self.sensor = windows.LightSensor()
+        self.power = self.w.power_status()
+        self.sensor = self.w.LightSensor()
         self.room = RoomLight(self.s.light_dark_below_lux, self.s.light_light_above_lux,
                               self.s.light_wait_seconds)
-        self.animations = windows.animations_enabled()
+        self.animations = self.w.animations_enabled()
+        self.desktop_state = "inactive"
+        self.desktop_event.connect(self._on_desktop_event)
+        self.desktop = self._start_desktop()
 
         self._sync_startup_entry()
 
@@ -82,8 +105,9 @@ class Luiimu(QObject):
         self.widget.color_chosen.connect(self.set_glass_color)
         self.widget.theme_chosen.connect(self.set_theme_pack)
         self.widget.themes_requested.connect(self._load_themes)
+        self.widget.wallpaper_resume_requested.connect(self.resume_wallpaper)
 
-        self.tray = QSystemTrayIcon(tray_icon(windows.current_theme() != LIGHT), app)
+        self.tray = QSystemTrayIcon(tray_icon(self.w.current_theme() != LIGHT), app)
         self.tray.activated.connect(self._tray_clicked)
         # QSystemTrayIcon owns the native-style menu and its focus/lifetime.
         self.menu = QMenu()
@@ -97,13 +121,14 @@ class Luiimu(QObject):
         self.beat = QTimer(self, interval=HEARTBEAT_MS)
         self.beat.timeout.connect(self.heartbeat)
         self.beat.start()
+        self._sync_wallpaper(None)         # finish anything an earlier run left undone
         self.heartbeat()
 
         self.widget.place(self.s.widget_x, self.s.widget_y)
         if self.s.widget_visible and not start_hidden:
             self.set_widget_visible(True)
         log.info("Ready. light=%s dark=%s windows=%s", self.s.light_at, self.s.dark_at,
-                 windows.current_theme())
+                 self.w.current_theme())
 
     # ------------------------------------------------------------ the loop
 
@@ -117,16 +142,21 @@ class Luiimu(QObject):
         d = decide(now, self.s)
         if d.override_expired:
             log.info("Manual %s ended at %s; back to the schedule",
-                     self.s.override["theme"], self.s.override["until"])
+                     self.s.override["theme"], self.s.override["until_utc"])
             self.s.override = None
             self._save()
         self._check_power()
         theme, why = self._effective(d)
-        if theme != self.acted_on:
+        if theme != self.applied:
             # Only act when what we *want* changes. If someone flips the theme in
             # Windows Settings, luiimu leaves it alone until the next transition.
-            if (self.s.hold_fullscreen and not self.force_next and self.acted_on is not None
-                    and windows.fullscreen_busy()):
+            if self.failed != theme:
+                self.failed, self.failures = None, 0     # a new request starts afresh
+            if (self.failed == theme and not self.force_next and
+                    time.monotonic() < self.retry_at):
+                pass                                     # waiting to retry
+            elif (self.s.hold_fullscreen and not self.force_next and self.applied is not None
+                    and self.w.fullscreen_busy()):
                 if self.held != theme:
                     log.info("Holding the switch to %s while a full-screen app runs", theme)
                 self.held = theme
@@ -134,9 +164,9 @@ class Luiimu(QObject):
                 log.info("Want %s (%s)", theme, why or ("schedule" if d.auto else "manual"))
                 self.held = None
                 self._switch(theme)
-                self.acted_on = theme
         else:
             self.held = None
+            self.failed = None
         self.force_next = False
         self._show(d, theme, why)
 
@@ -158,7 +188,7 @@ class Luiimu(QObject):
         return theme, why
 
     def _check_power(self):
-        power = windows.power_status()
+        power = self.w.power_status()
         if power != self.power:
             log.info("Power: %s", power)
             self.power = power
@@ -170,87 +200,152 @@ class Luiimu(QObject):
 
     def _switch(self, theme: str):
         try:
-            windows.set_theme(theme, self.s.switch_method)
-        except OSError as exc:
+            result = self.w.set_theme(theme, self.s.switch_method)
+        except Exception as exc:                # a bug, not a Windows refusal
             log.exception("Switch to %s failed", theme)
-            self.tray.showMessage("luiimu", f"Could not change the theme: {exc}",
-                                  QSystemTrayIcon.MessageIcon.Warning, 5000)
-        # After the theme, and in the background, so it never slows the switch itself.
-        self._sync_wallpaper(theme)
+            result = windows.SwitchResult(theme, None, None, False, False, str(exc))
+        if not result.registry_ok:
+            self._switch_failed(theme, result)
+            return
+        self.applied, self.failed, self.failures, self.warned_for = theme, None, 0, None
+        if not result.broadcast_ok:
+            self.broadcast_tries = 0
+            self._retry_broadcast()
+        # Wallpaper follows only a theme Windows confirmed; it runs in the background,
+        # so it never slows the switch itself.
+        if result.confirmed == theme:
+            self._sync_wallpaper(theme)
+
+    def _switch_failed(self, theme: str, result):
+        delay = SWITCH_RETRY_S[min(self.failures, len(SWITCH_RETRY_S) - 1)]
+        self.failed, self.failures = theme, self.failures + 1
+        # Windows may now be half switched, so the last confirmed theme no longer
+        # describes it: if the request goes back to that theme, write it again.
+        self.applied = None
+        self.retry_at = time.monotonic() + delay
+        log.warning("Switch to %s failed (%s; Windows shows %s); retrying in %d s",
+                    theme, result.error, result.confirmed, delay)
+        if self.warned_for != theme:             # one warning per request, not per retry
+            self.warned_for = theme
+            self.tray.showMessage("luiimu", f"Could not switch to {theme} mode. luiimu will "
+                                  "keep trying.", QSystemTrayIcon.MessageIcon.Warning, 5000)
+
+    def _retry_broadcast(self):
+        """The registry changed but running apps weren't told: tell them again, without
+        writing the registry."""
+        if self.broadcast_tries >= len(BROADCAST_RETRY_MS):
+            log.warning("Theme announcement still failing; apps update when they next look")
+            return
+        delay = BROADCAST_RETRY_MS[self.broadcast_tries]
+        self.broadcast_tries += 1
+
+        def again():
+            if not self.w.broadcast():
+                self._retry_broadcast()
+        QTimer.singleShot(delay, again)
 
     # ------------------------------------------------------------ wallpaper
 
-    def _is_ours(self, path: str) -> bool:
-        """luiimu's own pictures: the per-mode presets and the dimmed copy."""
+    def _start_desktop(self) -> desktop.Desktop:
+        folder = data_dir()
+        try:
+            desktop.migrate_from_settings(folder, self.w, self.s.wallpaper_before,
+                                          self.s.wallpaper_active, self._was_ours_in_2_8)
+        except OSError:
+            log.exception("Could not move 2.8.2's wallpaper memory; it stays in settings")
+        return desktop.Desktop(self.w, folder, notify=self.desktop_event.emit)
+
+    def _was_ours_in_2_8(self, path: str) -> bool:
+        """2.8.2's idea of luiimu's pictures (the presets, installed copies and the dimmed
+        copy), used only to migrate its settings once. Ownership is otherwise decided by
+        the exact picture luiimu last applied."""
         if not path:
             return False
         presets = (self.s.light_wallpaper, self.s.dark_wallpaper)
-        return any(p and not wallpapers.is_builtin(p) and windows.same_path(path, p)
+        return any(p and not wallpapers.is_builtin(p) and self.w.same_path(path, p)
                    for p in presets) or \
             wallpapers.is_installed_copy(path, data_dir()) or \
             imaging.is_dimmed_copy(path, data_dir())
 
-    def _sync_wallpaper(self, theme: str):
-        kind, arg = wallpaper_for(self.s, theme)
-        if kind == "leave":
+    def _sync_wallpaper(self, theme: str | None):
+        """Ask the desktop worker to match what the settings want for `theme`.
+        None (Windows mixed or unknown) leaves the desktop as it is, but still lets
+        the worker finish anything an interrupted run left behind."""
+        s = self.s
+        feature_on = s.wallpaper_switch or s.dim_dark_wallpaper > 0
+        if theme not in (LIGHT, DARK):
+            self.desktop.request(desktop.Target("leave", feature_on))
             return
-        if kind == "own":
-            if self.s.wallpaper_active:
-                windows.restore_wallpaper(self.s.wallpaper_before, self._is_ours)
-                self.s.wallpaper_active = False
-                self._save()
-            return
-        if not self._borrow_desktop():
-            return
+        kind, arg = wallpaper_for(s, theme)
+        folder = data_dir()
         if kind == "picture":
-            folder, value = data_dir(), arg
+            value = arg
+            make = lambda source: wallpapers.resolve(value, folder)  # noqa: E731
+        elif kind == "dim":
+            percent = arg
 
-            def resolve_and_apply():
-                path = wallpapers.resolve(value, folder)   # copies a built-in picture once
-                if path:
-                    windows.apply_wallpaper_now(path)
-            windows.run_in_background(resolve_and_apply)
-            return
-        before = self.s.wallpaper_before
-        original = before.get("path", "")
-        source = original if original and not self._is_ours(original) and \
-            Path(original).is_file() else before.get("copy", "")
-        if not source:
-            log.info("Your desktop is a solid colour; nothing to dim")
-            return
-        folder, percent = data_dir(), arg
+            def make(source):
+                if not source:
+                    log.info("Your desktop is a solid colour; nothing to dim")
+                    return ""
+                return imaging.dimmed_copy(source, percent, folder)
+        else:
+            make = None
+        self.desktop.request(desktop.Target(kind, feature_on, make))
 
-        def dim_and_apply():
-            path = imaging.dimmed_copy(source, percent, folder)
-            if path:
-                windows.apply_wallpaper_now(path)
-        windows.run_in_background(dim_and_apply)
+    def _on_desktop_event(self, event: dict):
+        """A desktop job finished (on the Qt thread)."""
+        state, rec, kind = event.get("state"), event.get("record") or {}, event.get("event")
+        was = self.desktop_state
+        self.desktop_state = state
+        self.widget.set_wallpaper_paused(state == "suspended")
+        # Mirror into 2.8.2's keys, so going back to 2.8.2 still finds your wallpaper.
+        original = rec.get("original")
+        active = state in desktop.OWNING
+        before = None
+        if original:
+            backup = original.get("backup")
+            before = {"path": original.get("path", ""), "style": original.get("style") or {},
+                      "copy": str(data_dir() / backup) if backup else ""}
+        if (self.s.wallpaper_active, self.s.wallpaper_before) != (active, before):
+            self.s.wallpaper_active, self.s.wallpaper_before = active, before
+            self._save()
+        message = None
+        if kind == "error":
+            message = event.get("message") or "luiimu couldn't change the wallpaper."
+        elif kind == "restore-failed" and event.get("first"):
+            message = ("luiimu couldn't put your wallpaper back yet (" +
+                       event.get("message", "") + "). It will keep trying.")
+        elif kind == "suspended" and was != "suspended":
+            message = ("Wallpaper switching paused: your wallpaper was changed outside "
+                       "luiimu. Resume it from the tray or the theme panel.")
+        elif kind == "unreadable" and was != "suspended":
+            message = ("luiimu's wallpaper record was damaged, so it won't change your "
+                       "wallpaper. Turn wallpaper switching off and on to start again.")
+        if message:
+            self.tray.showMessage("luiimu", message, QSystemTrayIcon.MessageIcon.Warning, 6000)
 
-    def _borrow_desktop(self) -> bool:
-        """Remember your desktop before luiimu first replaces it.
+    def resume_wallpaper(self):
+        log.info("Resume wallpaper switching")
+        self.desktop.resume()
+        current = self.w.current_theme()
+        self._sync_wallpaper(current if current in (LIGHT, DARK) else None)
 
-        If luiimu's own picture is somehow still showing (a restore was pending or
-        failed), the earlier memory is reused instead of remembering luiimu's picture
-        as yours.
-        """
-        if self.s.wallpaper_active:
+    def _ask(self, text: str) -> bool:
+        box = QMessageBox(QMessageBox.Icon.Information, "luiimu", text)
+        go = box.addButton("Continue", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        return box.clickedButton() is go
+
+    def _may_take_desktop(self) -> bool:
+        """The note before luiimu first replaces the desktop picture. True to go ahead."""
+        if self.s.wallpaper_notice_seen:
             return True
-        try:
-            windows.wait_for_wallpaper(10)            # finish any pending apply / restore
-            current = windows.current_wallpaper()
-            before = self.s.wallpaper_before
-            if before and not self._is_ours(before.get("path", "")) and self._is_ours(current):
-                log.info("Desktop shows luiimu's %s; keeping the remembered %s", current,
-                         before.get("path") or "(solid colour)")
-            else:
-                self.s.wallpaper_before = windows.capture_wallpaper(data_dir())
-        except OSError:
-            log.exception("Could not read the current wallpaper; not replacing it")
-            self.tray.showMessage("luiimu", "Could not read the current wallpaper, so luiimu "
-                                  "left it alone.", QSystemTrayIcon.MessageIcon.Warning, 5000)
+        if not self.confirm(WALLPAPER_NOTICE):
+            log.info("Wallpaper switching cancelled at the first-use note")
             return False
-        self.s.wallpaper_active = True
-        self._save()
+        self.s.wallpaper_notice_seen = True
         return True
 
     # ------------------------------------------------------------ display
@@ -258,11 +353,19 @@ class Luiimu(QObject):
     def _show(self, d, theme: str | None = None, why: str | None = None):
         if theme is None:
             theme, why = self._effective(d)
-        actual = windows.current_theme()
+        actual = self.w.current_theme()
         current = {LIGHT: "light", DARK: "dark", "mixed": "mixed"}.get(actual, "unknown")
         nxt = format_clock(d.next_at).lower().replace(" ", "")
         then = "light" if d.next_theme == LIGHT else "dark"
-        if self.held:
+        if self.failed:
+            mode = "auto" if d.auto else d.theme
+            info = {
+                "selected": mode,
+                "status": f"couldn't switch to {self.failed} · retrying",
+                "mini_top": f"{mode} mode",
+                "mini_bottom": "retrying",
+            }
+        elif self.held:
             info = {
                 "selected": "auto" if d.auto else d.theme,
                 "status": f"{self.held} after full screen",
@@ -301,13 +404,13 @@ class Luiimu(QObject):
     # ------------------------------------------------------------ user intents
 
     def choose(self, mode: str):
-        log.info("User chose %s (Windows is %s)", mode, windows.current_theme())
+        log.info("User chose %s (Windows is %s)", mode, self.w.current_theme())
         if mode == "auto":
             self.s.override = None
         else:
             self.s.override = make_override(datetime.now(), self.s, mode)
         self._save()
-        self.acted_on = None     # apply now, even if it matches the last decision
+        self.applied = None      # apply now, even if it matches the last decision
         self.force_next = True   # and even during full screen: you asked for it
         self.heartbeat()
 
@@ -330,6 +433,10 @@ class Luiimu(QObject):
                  "dim=%s%% follow_light=%s", light_at, dark_at, startup, v["wallpaper_switch"],
                  v["light_wallpaper"] or "-", v["dark_wallpaper"] or "-", v["dim"],
                  v["follow_light"])
+        taking = (v["wallpaper_switch"] and not self.s.wallpaper_switch) or \
+            (v["dim"] > 0 and self.s.dim_dark_wallpaper == 0)
+        if taking and not self._may_take_desktop():
+            v = dict(v, wallpaper_switch=self.s.wallpaper_switch, dim=self.s.dim_dark_wallpaper)
         self.s.light_at, self.s.dark_at = light_at, dark_at
         self.s.light_wallpaper, self.s.dark_wallpaper = v["light_wallpaper"], v["dark_wallpaper"]
         self.s.wallpaper_switch = v["wallpaper_switch"]    # the switch below applies it
@@ -341,14 +448,14 @@ class Luiimu(QObject):
             self.s.override = make_override(datetime.now(), self.s, self.s.override["theme"])
         if startup != self.s.start_with_windows:
             try:
-                windows.set_start_with_windows(startup)
+                self.w.set_start_with_windows(startup)
                 self.s.start_with_windows = startup
             except OSError as exc:
                 log.exception("Start with Windows change failed")
                 QMessageBox.warning(None, "luiimu", f"Could not change start with Windows:\n{exc}")
         self._save()
         self.widget.set_values(self._widget_values())
-        self.acted_on = None
+        self.applied = None
         self.force_next = True
         self.heartbeat()
 
@@ -422,7 +529,9 @@ class Luiimu(QObject):
             item.triggered.connect(lambda checked=False, v=slug: self.set_theme_pack(v))
         theme_menu.addSeparator()
         theme_menu.addAction('Open Themes folder', lambda: self._open_folder(themes.folder()))
-        self.menu.addAction('Open logs folder', lambda: windows.open_folder(self.log_dir))
+        if self.desktop_state == "suspended":
+            self.menu.addAction('Resume wallpaper switching', self.resume_wallpaper)
+        self.menu.addAction('Open logs folder', lambda: self.w.open_folder(self.log_dir))
         self.menu.addAction('Settings...', self.open_settings)
         self.menu.addSeparator()
         self.menu.addAction('Exit', self.quit)
@@ -432,7 +541,7 @@ class Luiimu(QObject):
             path.mkdir(parents=True, exist_ok=True)
         except OSError:
             log.exception("Could not create %s", path)
-        windows.open_folder(path)
+        self.w.open_folder(path)
 
     def set_option(self, key: str, value: bool):
         log.info("Option %s = %s", key, value)
@@ -466,6 +575,9 @@ class Luiimu(QObject):
             return
         s = self.s
         log.info("Theme %s (was %s)", slug or "none", s.theme or "none")
+        if theme is not None and theme.wallpapers and not s.wallpaper_switch and \
+                not self._may_take_desktop():
+            return
         if theme is not None:
             if not s.theme:                       # remember your own setup once
                 s.theme_saved_wallpapers = {"wallpaper_switch": s.wallpaper_switch,
@@ -491,7 +603,8 @@ class Luiimu(QObject):
             self.widget.settings_wallpaper_switch = s.wallpaper_switch
             self.widget.settings_wallpapers = {LIGHT: s.light_wallpaper, DARK: s.dark_wallpaper}
             self.widget.update()
-        self._sync_wallpaper(windows.current_theme())
+        current = self.w.current_theme()
+        self._sync_wallpaper(current if current in (LIGHT, DARK) else None)
 
     def set_glass_color(self, name: str):
         log.info("Glass colour %s", name)
@@ -510,23 +623,27 @@ class Luiimu(QObject):
 
     def _sync_startup_entry(self):
         """If the exe moved, the Run entry points at the old place; repair it."""
-        if self.s.start_with_windows and not windows.start_with_windows_registered():
+        if self.s.start_with_windows and not self.w.start_with_windows_registered():
             try:
-                windows.set_start_with_windows(True)
+                self.w.set_start_with_windows(True)
                 log.info("Start with Windows entry repaired")
             except OSError:
                 log.exception("Could not repair start with Windows entry")
 
-    def _save(self):
+    def _save(self) -> bool:
+        """True if the settings reached the disk."""
         try:
             save_settings(self.s)
+            return True
         except OSError:
             log.exception("Saving settings failed")
+            return False
 
     def quit(self):
+        # No waiting for the wallpaper: anything unfinished is recorded in desktop.json
+        # and finished at the next start.
         log.info("Exit")
         self.tray.hide()
-        windows.wait_for_wallpaper(3)     # let a pending restore finish
         self.app.quit()
 
 
@@ -559,6 +676,13 @@ def main(argv: list[str]) -> int:
     if "--version" in argv:
         print(f"luiimu {APP_VERSION}")
         return 0
+    if "--self-test" in argv:
+        # Before logging and the single-instance check: it must never touch the real
+        # settings, logs, desktop, theme or startup entry, nor a running copy.
+        from . import selftest
+        report = argv[argv.index("--report") + 1] if "--report" in argv and \
+            argv.index("--report") + 1 < len(argv) else None
+        return selftest.run(report)
     log_dir = setup_logging()
 
     # Scriptable switch for measurements: `luiimu.exe --switch dark`, no UI.
@@ -575,8 +699,8 @@ def main(argv: list[str]) -> int:
             print("methods: " + ", ".join(windows.METHODS))
             return 2
         log.info("Command-line switch to %s via %s", theme, method)
-        windows.set_theme(theme, method)
-        return 0
+        result = windows.set_theme(theme, method)
+        return 0 if result.registry_ok else 1
 
     qInstallMessageHandler(_qt_message)
     app = QApplication(argv)

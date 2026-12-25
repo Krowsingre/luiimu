@@ -4,6 +4,8 @@ import pytest
 np = pytest.importorskip("numpy")
 from luiimu.bench import COLS, ROWS, analyse, detect_start  # noqa: E402
 
+pytestmark = pytest.mark.unit
+
 
 def recording(switch_at: dict, fps=30, t0=10.0, length=5.0):
     """Cells start bright and fade dark over 100 ms beginning at their own time."""
