@@ -1471,18 +1471,22 @@ class FlowWidget(GlassWindow):
 
     def _place_typed(self, text: str):
         from . import places
+        # The text no longer names the chosen place: saving needs a new choice.
+        self.settings_place = None
         self.place_results = places.search(text, 8, self.region_code)
-        self._place_model.setStringList([p.label for p in self.place_results])
+        self._place_labels = place_labels(self.place_results)
+        self._place_model.setStringList(self._place_labels)
         if self.place_results:
             self._completer.complete()
 
     def _place_chosen(self, label: str):
-        place = next((p for p in self.place_results if p.label == label), None)
+        labels = getattr(self, "_place_labels", [])
+        place = self.place_results[labels.index(label)] if label in labels else None
         if place is None:
             return
-        self.settings_place = {"id": place.id, "label": place.label,
+        self.settings_place = {"id": place.id, "label": label,
                                "lat": place.lat, "lon": place.lon}
-        self.place_field.edit.setText(place.label)
+        self.place_field.edit.setText(label)
         self._clear_settings_error()
         self.update()
 
@@ -1812,7 +1816,8 @@ class FlowWidget(GlassWindow):
                         "paused: changed outside luiimu" if self.wallpaper_paused
                         else "presets remain saved when off")
         self._toggle_row(p, top, self.ROW2, self.settings_wallpaper_switch)
-        for i, label in enumerate(["all"] + [str(n + 1) for n in range(len(self.screens))]):
+        chips = ["all"] + [str(n + 1) for n in range(len(self.screens))] if self.screens else []
+        for i, label in enumerate(chips):
             r = self.screen_box(i)
             scope = "" if i == 0 else self.screens[i - 1][0]
             color = paint_pill(p, r, pal, scope == self.wall_scope, self.hot == f"screen_{i}")
@@ -2011,6 +2016,22 @@ class OffsetField(StepField):
         super().__init__(parent, edit, pal_getter)
 
 
+def snap_offset(minutes: int) -> int:
+    """The nearest 5-minute step in -120..120 (halves round away from zero)."""
+    step = int(abs(minutes) / 5 + 0.5) * 5
+    return max(-120, min(120, step if minutes >= 0 else -step))
+
+
+def place_labels(results) -> list[str]:
+    """One label per result; repeated labels get their coordinates so each is distinct."""
+    counts: dict[str, int] = {}
+    for p in results:
+        counts[p.label] = counts.get(p.label, 0) + 1
+    return [p.label if counts[p.label] == 1 else
+            f"{p.label} ({abs(p.lat):.2f}°{'N' if p.lat >= 0 else 'S'}, "
+            f"{abs(p.lon):.2f}°{'E' if p.lon >= 0 else 'W'})" for p in results]
+
+
 class SignedSpinBox(QSpinBox):
     def textFromValue(self, v: int) -> str:
         return "on time" if v == 0 else f"{v:+d} min"
@@ -2020,7 +2041,8 @@ class SignedSpinBox(QSpinBox):
             return 0
         digits = text.replace("min", "").replace(" ", "")
         try:
-            return int(digits)
+            # Settings keep offsets in steps of 5, so a typed +7 becomes +5.
+            return snap_offset(int(digits))
         except ValueError:
             return self.value()
 

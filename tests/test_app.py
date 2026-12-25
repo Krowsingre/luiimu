@@ -869,3 +869,30 @@ def test_a_theme_pack_shows_its_pair_on_every_screen(two_screens):
     c.s.theme = "winter"
     assert not c._per_screen(c._connected_screens())   # the theme is a layer on top
     assert B in c.s.monitor_wallpapers                 # your choices stay saved
+
+
+def test_per_screen_waits_for_a_capture_still_under_way(two_screens):
+    import threading
+    c, m, pics = two_screens
+    c.w.wallpaper = pics["mineA"]
+    gate, started = threading.Event(), threading.Event()
+    real = c.w.read_style
+
+    def slow_style():
+        started.set()
+        gate.wait(5)
+        return real()
+    c.w.read_style = slow_style
+    c._settings_saved(saved_values(c, wallpaper_switch=True, light_wallpaper=pics["day"],
+                                   dark_wallpaper=pics["night"]))
+    assert started.wait(5)                     # the whole desktop is backing up yours
+    per_screen_values = saved_values(
+        c, wallpaper_switch=True, light_wallpaper=pics["day"], dark_wallpaper=pics["night"],
+        monitor_wallpapers={B: {"dark": pics["nightB"], "label": "screen 2"}})
+    c._settings_saved(per_screen_values)
+    assert m.pictures == {A: pics["mineA"], B: pics["mineB"]}   # screens wait their turn
+    gate.set()
+    c.w.read_style = real
+    settle(c)
+    assert c.desktop.snapshot()["state"] == "inactive" and c.w.wallpaper == pics["mineA"]
+    assert m.pictures == {A: pics["day"], B: pics["day"]}

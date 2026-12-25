@@ -16,7 +16,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 APP_NAME = "luiimu"
-APP_VERSION = "2.13.0"
+APP_VERSION = "2.13.1"
 
 LIGHT, DARK = "light", "dark"
 # Glass colours: mono plus the rainbow. Each is drawn brighter in light mode, deeper in dark.
@@ -220,8 +220,8 @@ def _optional_int(v) -> bool:
 _RULES = {
     "light_at": _is_hhmm,
     "dark_at": _is_hhmm,
-    "alt_days": lambda v: isinstance(v, list) and len(set(v)) == len(v) and
-    all(_is_int(d) and 0 <= d <= 6 for d in v),
+    "alt_days": lambda v: isinstance(v, list) and
+    all(_is_int(d) and 0 <= d <= 6 for d in v) and len(set(v)) == len(v),
     "alt_light_at": _is_hhmm,
     "sun_place_id": _optional_int,
     "sun_lat": lambda v: v is None or (_is_number(v) and -90 <= v <= 90),
