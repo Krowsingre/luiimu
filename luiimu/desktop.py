@@ -112,6 +112,13 @@ class Desktop:
         self._retry: threading.Timer | None = None
         self.unreadable = False
         self.rec = self._load()
+        if self.unreadable:
+            # Keep the pause on disk too, so a restart doesn't quietly resume switching
+            # (and capture luiimu's own picture as yours).
+            try:
+                self._persist()
+            except PersistError:
+                log.exception("Could not save the paused desktop record")
         self._thread = threading.Thread(target=self._run, name="desktop", daemon=True)
         self._thread.start()
 
@@ -291,7 +298,8 @@ class Desktop:
             elif self._matches(observed, self.rec.get("last_applied")):
                 # Interrupted before the next picture went up: the previous one is showing.
                 self._persist(state="active", intended=None)
-            elif self._is_original(observed):
+            elif self.rec.get("last_applied") is None and self._is_original(observed):
+                # Interrupted before luiimu's first picture went up.
                 self._persist(state="active", intended=None, last_applied=None)
             else:
                 log.info("Desktop: %s is showing, neither luiimu's nor yours; you changed it",
@@ -377,8 +385,8 @@ class Desktop:
         st = self.rec["state"]
         observed = self._observed()
         if st in ("active",) and self.rec.get("last_applied") and \
-                not self._matches(observed, self.rec["last_applied"]) and \
-                not self._is_original(observed):
+                not self._matches(observed, self.rec["last_applied"]):
+            # Any other picture is your choice, even your original: pause, don't overwrite.
             log.info("Desktop: you changed the wallpaper to %s; switching paused",
                      observed or "(solid colour)")
             return self._user_changed()

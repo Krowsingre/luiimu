@@ -219,6 +219,9 @@ class Luiimu(QObject):
     def _switch_failed(self, theme: str, result):
         delay = SWITCH_RETRY_S[min(self.failures, len(SWITCH_RETRY_S) - 1)]
         self.failed, self.failures = theme, self.failures + 1
+        # Windows may now be half switched, so the last confirmed theme no longer
+        # describes it: if the request goes back to that theme, write it again.
+        self.applied = None
         self.retry_at = time.monotonic() + delay
         log.warning("Switch to %s failed (%s; Windows shows %s); retrying in %d s",
                     theme, result.error, result.confirmed, delay)

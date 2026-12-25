@@ -149,6 +149,28 @@ def test_a_change_made_outside_luiimu_suspends_then_resume_captures_it(tmp_path,
     assert rec["state"] == "active" and rec["original"]["path"] == files["night"]
 
 
+def test_reselecting_your_original_while_luiimu_is_up_suspends(tmp_path, files):
+    w, d = make(tmp_path, files)
+    run(d, picture(files["day"]))
+    w.wallpaper = files["mine"]                        # you put your own picture back
+    rec = run(d, picture(files["night"]))
+    assert rec["state"] == "suspended" and w.wallpaper == files["mine"]
+
+
+def test_a_corrupt_record_stays_paused_after_a_restart(tmp_path, files):
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "desktop.json").write_text("{ nope")
+    w, d = make(tmp_path, files)
+    assert run(d, picture(files["day"]))["error"] == "unreadable"
+    d2 = Desktop(w, data)                              # next launch
+    rec = run(d2, picture(files["day"]))
+    assert rec["error"] == "unreadable" and w.wallpaper == files["mine"]
+    d2.resume()
+    rec = run(d2, picture(files["day"]))
+    assert rec["state"] == "active" and rec["original"]["path"] == files["mine"]
+
+
 def test_turning_the_feature_off_ends_a_suspension(tmp_path, files):
     w, d = make(tmp_path, files)
     run(d, picture(files["day"]))

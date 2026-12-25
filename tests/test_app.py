@@ -309,6 +309,22 @@ def test_a_failed_switch_is_not_counted_as_done_and_is_retried(controller, tmp_p
     assert controller.failed is None and "retrying" not in controller.widget.info["status"]
 
 
+def test_going_back_after_a_half_switch_repairs_it(controller):
+    controller.choose("light")
+    want = ["light"]
+    controller._effective = lambda d: (want[0], None)  # Auto asks for what `want` says
+    controller.heartbeat()
+    assert controller.applied == "light"
+    controller.w.fail_system = True                   # dark only half lands
+    want[0] = "dark"
+    controller.heartbeat()
+    assert controller.w.current_theme() == "mixed"
+    controller.w.fail_system = False
+    want[0] = "light"                                 # the reason for dark went away
+    controller.heartbeat()
+    assert controller.w.current_theme() == "light" and controller.applied == "light"
+
+
 def test_retries_back_off(controller):
     controller.choose("light")
     controller.w.fail_apps = True
@@ -473,6 +489,7 @@ def test_a_damaged_desktop_record_changes_nothing(harness, tmp_path):
     c = harness.start()
     assert c.w.wallpaper == str(mine)
     assert list(appdata.glob("desktop.json.corrupt-*"))
+    assert json.loads((appdata / "desktop.json").read_text())["error"] == "unreadable"
 
 
 def test_the_ui_thread_never_waits_for_a_slow_wallpaper(controller, tmp_path):
