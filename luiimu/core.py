@@ -16,7 +16,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 APP_NAME = "luiimu"
-APP_VERSION = "2.13.1"
+APP_VERSION = "2.13.2"
 
 LIGHT, DARK = "light", "dark"
 # Glass colours: mono plus the rainbow. Each is drawn brighter in light mode, deeper in dark.
@@ -91,7 +91,7 @@ def setup_logging() -> Path:
 class Settings:
     light_at: str = "07:00"          # HH:MM, 24-hour
     dark_at: str = "19:00"
-    # Different times on some days (0 = Monday .. 6 = Sunday).
+    # Weekday schedules (0 = Monday .. 6 = Sunday).
     alt_enabled: bool = False
     alt_days: list = field(default_factory=lambda: [5, 6])
     alt_light_at: str = "09:00"
@@ -127,7 +127,7 @@ class Settings:
     light_wait_seconds: int = 120        # how long the room must stay dark / bright
     # Tray > Options
     hold_fullscreen: bool = True         # wait while a full-screen app or presentation runs
-    # Wait until I stop typing (Settings): automatic switches wait for a pause in typing.
+    # Wait while typing (Settings): automatic switches wait for a pause in typing.
     # Off until you turn it on; luiimu then notes only the time of each key press.
     wait_typing: bool = False
     pause_glass_on_battery: bool = True

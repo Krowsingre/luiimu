@@ -733,23 +733,23 @@ class FlowWidget(GlassWindow):
     # Sun mode on, in place of the time fields: place, today's times, "adjust timing",
     # and (opened) the two offsets.
     PLACE_TOP, TODAY_TOP, ADJUST_TOP, OFFSET_TOPS = 56, 96, 136, (176, 216)
-    ALT_TOP = 136            # "different times on some days"
+    ALT_TOP = 136            # "weekday schedules"
     # With it on: the day chips, then that schedule's light and dark time fields.
     DAYS_TOP, ALT_FIELD_TOPS = 176, (216, 256)
     ALT_ROWS = 3 * (ROW + GAP)
     DAY_LETTERS = ("m", "t", "w", "t", "f", "s", "s")
     FOLLOW_TOP = 176         # "follow room light": only on PCs with a light sensor
     SENSOR_ROW = ROW + GAP
-    TYPING_TOP = 176         # "wait until I stop typing", a label with a note (ROW2)
-    STARTUP_DIVIDER = 228
-    STARTUP_TOP = 244        # startup
-    UPDATE_DIVIDER = 292
-    UPDATE_CAPTION_TOP = 308  # updates
-    UPDATE_LAUNCH_TOP = 328   # update on launch
-    UPDATE_TOP = 368          # what was found, and check for updates / update now
-    DIVIDER_TOP = 416        # save / cancel
-    BUTTON_TOP = 432
-    SETTINGS_HEIGHT = 480
+    TYPING_TOP = 176         # "wait while typing"
+    STARTUP_DIVIDER = 224
+    STARTUP_TOP = 240        # startup
+    UPDATE_DIVIDER = 288
+    UPDATE_CAPTION_TOP = 304  # updates
+    UPDATE_LAUNCH_TOP = 324   # update on launch
+    UPDATE_TOP = 364          # what was found, and check for updates / update now
+    DIVIDER_TOP = 412        # save / cancel
+    BUTTON_TOP = 428
+    SETTINGS_HEIGHT = 476
     UPDATE_BUTTON = (154, 150)   # x, width
     # The colour panel (Ctrl+C), on the same scale.
     COLOR_CAPTION_TOP = 16   # glass colour
@@ -786,7 +786,7 @@ class FlowWidget(GlassWindow):
         self.settings_wallpaper_switch = False
         self.settings_sensor = False
         self.settings_follow_light = False
-        self.settings_alt = False                # different times on some days
+        self.settings_alt = False                # weekday schedules
         self.settings_sun = False                # follow sunrise and sunset
         self.settings_wait_typing = False
         self.settings_typing_available = True
@@ -1032,7 +1032,7 @@ class FlowWidget(GlassWindow):
                 **({"sun_adjust": self.box(16, base + self.ADJUST_TOP, 288, self.ROW)}
                    if self.settings_sun else {}),
                 "alt_enabled": self.box(16, base + self.ALT_TOP, 288, self.ROW),
-                "wait_typing": self.box(16, base + self.TYPING_TOP, 288, self.ROW2),
+                "wait_typing": self.box(16, base + self.TYPING_TOP, 288, self.ROW),
                 **({f"day_{i}": self.day_box(i) for i in range(7)} if self.settings_alt else {}),
                 "startup": self.box(16, base + self.STARTUP_TOP, 288, self.ROW),
                 **({"follow_light": self.box(16, base + self.FOLLOW_TOP, 288, self.ROW)}
@@ -1708,7 +1708,7 @@ class FlowWidget(GlassWindow):
         else:
             self._label_row(p, base + self.FIELD_TOPS[0], 164, "light mode time")
             self._label_row(p, base + self.FIELD_TOPS[1], 164, "dark mode time")
-        self._label_row(p, base + self.ALT_TOP, 236, "different times on some days")
+        self._label_row(p, base + self.ALT_TOP, 236, "weekday schedules")
         self._toggle_row(p, base + self.ALT_TOP, self.ROW, self.settings_alt)
         if self.settings_alt:
             for i, letter in enumerate(self.DAY_LETTERS):
@@ -1721,10 +1721,9 @@ class FlowWidget(GlassWindow):
         if self.settings_sensor:
             self._label_row(p, base + self.FOLLOW_TOP, 236, "follow room light")
             self._toggle_row(p, base + self.FOLLOW_TOP, self.ROW, self.settings_follow_light)
-        note = ("waits for a pause in typing; never reads keys"
-                if self.settings_typing_available else "not available on this PC")
-        self._label_row(p, base + self.TYPING_TOP, 236, "wait until i stop typing", note)
-        self._toggle_row(p, base + self.TYPING_TOP, self.ROW2, self.settings_wait_typing)
+        self._label_row(p, base + self.TYPING_TOP, 236, "wait while typing"
+                        if self.settings_typing_available else "wait while typing (unavailable)")
+        self._toggle_row(p, base + self.TYPING_TOP, self.ROW, self.settings_wait_typing)
         self._divider(p, base + self.STARTUP_DIVIDER)
         self._label_row(p, base + self.STARTUP_TOP, 236, "start with windows")
         self._toggle_row(p, base + self.STARTUP_TOP, self.ROW, self.settings_startup)

@@ -365,7 +365,7 @@ def test_settings_rows_follow_one_spacing_scale(app):
                          (w.ALT_FIELD_TOPS[1], w.ROW)]
         if sensor:
             schedule.append((w.FOLLOW_TOP, w.ROW))
-        schedule.append((w.TYPING_TOP, w.ROW2))
+        schedule.append((w.TYPING_TOP, w.ROW))
         section(0, schedule, w.STARTUP_DIVIDER)
         section(w.STARTUP_DIVIDER, [(w.STARTUP_TOP, w.ROW)], w.UPDATE_DIVIDER)
         section(w.UPDATE_DIVIDER, [(w.UPDATE_CAPTION_TOP, 12), (w.UPDATE_LAUNCH_TOP, w.ROW),

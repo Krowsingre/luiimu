@@ -1,4 +1,4 @@
-"""Keyboard activity, for "wait until I stop typing" (plan v2 §6).
+"""Keyboard activity, for "wait while typing" (plan v2 §6).
 
 One ActivityService serves the whole process: Windows allows one raw-input target
 window per device class per process. Features subscribe; keyboard Raw Input is
