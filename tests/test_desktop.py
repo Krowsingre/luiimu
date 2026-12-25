@@ -6,6 +6,7 @@ the next start must recover to a safe desktop.
 """
 import json
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -82,7 +83,7 @@ def test_the_backup_is_used_when_the_original_was_deleted(tmp_path, files):
     rec = run(d, OWN)
     assert w.wallpaper.endswith(".jpg") and "wallpaper-before" in w.wallpaper
     assert rec["state"] == "inactive"
-    assert backups(tmp_path) == [w.wallpaper.rsplit("/", 1)[-1]]   # kept: it is on screen
+    assert backups(tmp_path) == [Path(w.wallpaper).name]   # kept: it is on screen
 
 
 def test_windows_own_copy_is_backed_up_when_the_original_is_gone(tmp_path, files):
