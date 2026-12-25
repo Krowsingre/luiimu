@@ -5,8 +5,7 @@ from datetime import datetime, time, timezone
 import pytest
 
 from luiimu.core import (DARK, LIGHT, Settings, backup_path, decide, format_clock,
-                         load_settings, make_override, next_transition, override_end,
-                         save_settings, scheduled_theme)
+                         load_settings, make_override, override_end, save_settings)
 
 pytestmark = pytest.mark.unit
 
@@ -17,25 +16,32 @@ def at(h, m=0, day=13):
     return datetime(2026, 10, day, h, m)
 
 
+def theme(now, light="07:00", dark="19:00"):
+    return decide(now, Settings(light_at=light, dark_at=dark)).theme
+
+
 def test_default_schedule():
-    assert scheduled_theme(at(6, 59), L, D) == DARK
-    assert scheduled_theme(at(7, 0), L, D) == LIGHT
-    assert scheduled_theme(at(18, 59), L, D) == LIGHT
-    assert scheduled_theme(at(19, 0), L, D) == DARK
-    assert scheduled_theme(at(0, 0), L, D) == DARK
+    assert theme(at(6, 59)) == DARK
+    assert theme(at(7, 0)) == LIGHT
+    assert theme(at(18, 59)) == LIGHT
+    assert theme(at(19, 0)) == DARK
+    assert theme(at(0, 0)) == DARK
 
 
 def test_dark_before_light_in_the_day():
     # e.g. a night-shift schedule: dark 05:00, light 13:00
-    assert scheduled_theme(at(4), time(13), time(5)) == LIGHT
-    assert scheduled_theme(at(6), time(13), time(5)) == DARK
-    assert scheduled_theme(at(14), time(13), time(5)) == LIGHT
+    assert theme(at(4), "13:00", "05:00") == LIGHT
+    assert theme(at(6), "13:00", "05:00") == DARK
+    assert theme(at(14), "13:00", "05:00") == LIGHT
 
 
 def test_next_transition_rolls_to_tomorrow():
-    assert next_transition(at(20), L, D) == (at(7, day=14), LIGHT)
-    assert next_transition(at(7), L, D) == (at(19), DARK)       # strictly after now
-    assert next_transition(at(6, 59), L, D) == (at(7), LIGHT)
+    s = Settings()
+    d = decide(at(20), s)
+    assert (d.next_at, d.next_theme, d.next_text) == (at(7, day=14), LIGHT, "tomorrow at 7:00am")
+    d = decide(at(7), s)
+    assert (d.next_at, d.next_theme, d.next_text) == (at(19), DARK, "at 7:00pm")
+    assert decide(at(6, 59), s).next_at == at(7)
 
 
 def test_override_lasts_until_next_transition_then_expires():

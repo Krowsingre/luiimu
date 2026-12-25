@@ -91,6 +91,11 @@ def setup_logging() -> Path:
 class Settings:
     light_at: str = "07:00"          # HH:MM, 24-hour
     dark_at: str = "19:00"
+    # Different times on some days (0 = Monday .. 6 = Sunday).
+    alt_enabled: bool = False
+    alt_days: list = field(default_factory=lambda: [5, 6])
+    alt_light_at: str = "09:00"
+    alt_dark_at: str = "20:00"
     start_with_windows: bool = False
     switch_method: str = "classic"   # see windows.METHODS
     glass_motion: bool = True        # animated glass; also off when Windows animations are off
@@ -138,15 +143,6 @@ class Settings:
     update_on_launch: bool = True
     update_available: dict | None = field(default=None)
     update_attempted: str = ""
-
-    @property
-    def light_time(self) -> time:
-        return parse_hhmm(self.light_at)
-
-    @property
-    def dark_time(self) -> time:
-        return parse_hhmm(self.dark_at)
-
 
 def parse_hhmm(text: str) -> time:
     return datetime.strptime(text, "%H:%M").time()
@@ -207,6 +203,10 @@ def _optional_int(v) -> bool:
 _RULES = {
     "light_at": _is_hhmm,
     "dark_at": _is_hhmm,
+    "alt_days": lambda v: isinstance(v, list) and len(set(v)) == len(v) and
+    all(_is_int(d) and 0 <= d <= 6 for d in v),
+    "alt_light_at": _is_hhmm,
+    "alt_dark_at": _is_hhmm,
     "switch_method": lambda v: v in ("classic", "atomic", "system-first"),
     "dim_dark_wallpaper": lambda v: _is_int(v) and 0 <= v <= 100,
     "wallpaper_before": _valid_wallpaper_before,
@@ -286,6 +286,10 @@ def load_settings(path: Path | None = None) -> Settings:
     s.dim_dark_wallpaper = max(0, min(90, round(s.dim_dark_wallpaper / 10) * 10))
     if s.light_at == s.dark_at:
         s.light_at, s.dark_at = "07:00", "19:00"
+    if s.alt_light_at == s.alt_dark_at:
+        s.alt_light_at, s.alt_dark_at = "09:00", "20:00"
+    if not s.alt_days:
+        s.alt_enabled = False
     return s
 
 
@@ -357,41 +361,58 @@ def save_settings(s: Settings, path: Path | None = None) -> None:
 
 # ---------------------------------------------------------------- schedule
 
-def scheduled_theme(now: datetime, light_at: time, dark_at: time) -> str:
-    """Theme the schedule wants at `now`. Works when either time is first."""
-    t = now.time()
-    if light_at < dark_at:
-        return LIGHT if light_at <= t < dark_at else DARK
-    return DARK if dark_at <= t < light_at else LIGHT
-
-
-def next_transition(now: datetime, light_at: time, dark_at: time) -> tuple[datetime, str]:
-    """The first scheduled boundary strictly after `now`, and the theme it brings."""
-    candidates = []
-    for days in (0, 1):
-        day = now.date() + timedelta(days=days)
-        candidates.append((datetime.combine(day, light_at), LIGHT))
-        candidates.append((datetime.combine(day, dark_at), DARK))
-    return min(c for c in candidates if c[0] > now)
-
-
 @dataclass
 class Decision:
     theme: str              # what Windows should be now
     auto: bool              # False while a manual override is active
-    next_at: datetime       # next scheduled boundary
-    next_theme: str
+    next_at: datetime | None    # next transition, as naive local wall time
+    next_theme: str | None
     override_expired: bool  # the stored override should be cleared
+    next_text: str = ""     # "at 7:00pm", "tomorrow at 9:00am", "monday at 7:00am"
+    next_short: str = ""    # for mini mode: "mon 7:00am"
+
+
+_schedule = None
+
+
+def schedule():
+    """The Schedule that decide() uses. The app swaps in one with Windows' own zone."""
+    global _schedule
+    if _schedule is None:
+        from .schedule import Schedule
+        _schedule = Schedule()
+    return _schedule
+
+
+def set_schedule(value) -> None:
+    global _schedule
+    _schedule = value
+
+
+def as_utc(now: datetime) -> datetime:
+    """An instant in UTC. A naive time is read as the PC's local time."""
+    return now.astimezone(timezone.utc)
 
 
 def decide(now: datetime, s: Settings) -> Decision:
-    """Single source of truth for what luiimu wants right now."""
-    nxt, nxt_theme = next_transition(now, s.light_time, s.dark_time)
+    """Single source of truth for what luiimu wants right now. `now` should be an
+    aware instant (a naive one is read as local time)."""
+    from .schedule import Plan, to_wall
+    sched = schedule()
+    now = as_utc(now)
+    plan = Plan.from_settings(s)
+    nxt = sched.next_transition(plan, now)
+    if nxt is not None:
+        next_at, next_theme = to_wall(sched.zone, nxt.instant_utc), nxt.theme
+        text, short = sched.when_text(nxt, now), sched.when_text(nxt, now, short=True)
+    else:
+        next_at = next_theme = None
+        text = short = ""
     ov = s.override
-    if ov and now < override_end(ov):
-        return Decision(ov["theme"], False, nxt, nxt_theme, False)
-    return Decision(scheduled_theme(now, s.light_time, s.dark_time), True,
-                    nxt, nxt_theme, override_expired=ov is not None)
+    if ov and now < parse_utc(ov["until_utc"]):
+        return Decision(ov["theme"], False, next_at, next_theme, False, text, short)
+    return Decision(sched.theme_at(plan, now), True, next_at, next_theme,
+                    override_expired=ov is not None, next_text=text, next_short=short)
 
 
 def override_end(ov: dict) -> datetime:
@@ -401,8 +422,11 @@ def override_end(ov: dict) -> datetime:
 
 def make_override(now: datetime, s: Settings, theme: str) -> dict:
     """A manual choice lasts until the next scheduled transition."""
-    until, _ = next_transition(now, s.light_time, s.dark_time)
-    return {"theme": theme, "until_utc": utc_text(to_utc(until))}
+    from .schedule import Plan
+    now = as_utc(now)
+    nxt = schedule().next_transition(Plan.from_settings(s), now)
+    until = nxt.instant_utc if nxt is not None else now + timedelta(days=1)
+    return {"theme": theme, "until_utc": utc_text(until)}
 
 
 def wallpaper_for(s: Settings, theme: str) -> tuple[str, str | int | None]:
