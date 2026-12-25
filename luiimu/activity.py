@@ -23,7 +23,8 @@ RIDEV_INPUTSINK, RIDEV_REMOVE = 0x00000100, 0x00000001
 
 
 class ActivityService:
-    def __init__(self):
+    def __init__(self, real: bool = IS_WINDOWS):
+        self.real = real                       # False: tests drive key_pressed() themselves
         self._subscribers: set = set()
         self.last_key: float | None = None     # time.monotonic() of the last key press
         self.available = True                  # False once registration has failed
@@ -60,11 +61,10 @@ class ActivityService:
     # ---------------------------------------------------------------- Windows
 
     def _register(self) -> bool:
-        if not IS_WINDOWS:
-            return True                         # tests drive key_pressed() themselves
+        if not self.real:
+            return True
         try:
             from PySide6.QtCore import QAbstractNativeEventFilter, QCoreApplication
-            from PySide6.QtWidgets import QWidget
             import ctypes
             from ctypes import wintypes
 
@@ -80,10 +80,24 @@ class ActivityService:
                             self.service.key_pressed()
                     return False, 0             # Windows still does its own clean-up
 
-            self._window = QWidget()            # never shown; only its handle is used
-            hwnd = int(self._window.winId())
+            # A message-only window (never shown) as the target. Qt's event loop sees its
+            # messages too, so the filter below catches WM_INPUT for it.
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            user32.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR,
+                                               wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_int,
+                                               ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                               wintypes.HWND, wintypes.HMENU,
+                                               wintypes.HINSTANCE, wintypes.LPVOID]
+            user32.CreateWindowExW.restype = wintypes.HWND
+            hwnd = user32.CreateWindowExW(0, "STATIC", "luiimu-keys", 0, 0, 0, 0, 0,
+                                          wintypes.HWND(-3), None, None, None)  # HWND_MESSAGE
+            if not hwnd:
+                raise OSError(ctypes.get_last_error(), "CreateWindowExW")
+            self._window = hwnd
             if not self._raw_input(hwnd, RIDEV_INPUTSINK):
-                raise OSError(ctypes.get_last_error(), "RegisterRawInputDevices")
+                err = ctypes.get_last_error()
+                self._destroy()
+                raise OSError(err, "RegisterRawInputDevices")
             self._filter = _Filter(self, hwnd)
             QCoreApplication.instance().installNativeEventFilter(self._filter)
             log.info("Typing detection on (key times only)")
@@ -94,7 +108,7 @@ class ActivityService:
             return False
 
     def _unregister(self) -> None:
-        if not IS_WINDOWS or self._window is None:
+        if not self.real or self._window is None:
             return
         try:
             from PySide6.QtCore import QCoreApplication
@@ -103,7 +117,14 @@ class ActivityService:
             log.info("Typing detection off")
         except Exception:                       # noqa: BLE001
             log.exception("Could not remove typing detection")
-        self._window, self._filter = None, None
+        self._destroy()
+        self._filter = None
+
+    def _destroy(self) -> None:
+        import ctypes
+        if self._window:
+            ctypes.WinDLL("user32").DestroyWindow(ctypes.c_void_p(self._window))
+        self._window = None
 
     @staticmethod
     def _raw_input(hwnd, flags: int) -> bool:
