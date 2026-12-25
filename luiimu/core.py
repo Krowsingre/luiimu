@@ -7,15 +7,16 @@ from __future__ import annotations
 import faulthandler
 import json
 import logging
+import math
 import os
 import sys
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, time, timedelta
+from datetime import datetime, time, timedelta, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 APP_NAME = "luiimu"
-APP_VERSION = "2.8.2"
+APP_VERSION = "2.8.3"
 
 LIGHT, DARK = "light", "dark"
 # Glass colours: mono plus the rainbow. Each is drawn brighter in light mode, deeper in dark.
@@ -125,8 +126,11 @@ class Settings:
     widget_pinned: bool = False
     widget_x: int | None = None
     widget_y: int | None = None
-    # Manual override survives restarts: {"theme": "dark", "until": ISO time}
+    # Manual override survives restarts: {"theme": "dark", "until_utc": "...Z"}.
+    # The end is a UTC instant, so it never compares local and UTC times.
     override: dict | None = field(default=None)
+    # The note shown once before luiimu first replaces the desktop picture.
+    wallpaper_notice_seen: bool = False
 
     @property
     def light_time(self) -> time:
@@ -145,67 +149,197 @@ def settings_path() -> Path:
     return data_dir() / "settings.json"
 
 
-def load_settings(path: Path | None = None) -> Settings:
-    path = path or settings_path()
-    s = Settings()
+def backup_path(path: Path) -> Path:
+    """The last good copy of settings.json, written after every successful save."""
+    return path.with_name(path.name + ".bak")
+
+
+# ------------------------------------------------ validation, one rule per field
+
+def _is_int(v) -> bool:
+    return type(v) is int                       # bool is a subclass of int: not allowed
+
+
+def _is_number(v) -> bool:
+    return (type(v) in (int, float)) and math.isfinite(v)
+
+
+def _is_hhmm(v) -> bool:
+    if not isinstance(v, str):
+        return False
+    try:
+        parse_hhmm(v)
+        return True
+    except ValueError:
+        return False
+
+
+def _str_dict(v) -> bool:
+    return isinstance(v, dict) and all(isinstance(k, str) for k in v)
+
+
+def _valid_wallpaper_before(v) -> bool:
+    return v is None or (_str_dict(v) and isinstance(v.get("path"), str))
+
+
+def _valid_theme_saved(v) -> bool:
+    if v is None:
+        return True
+    if not _str_dict(v):
+        return False
+    return all((k == "wallpaper_switch" and isinstance(x, bool)) or
+               (k in ("light_wallpaper", "dark_wallpaper") and isinstance(x, str))
+               for k, x in v.items())
+
+
+def _optional_int(v) -> bool:
+    return v is None or _is_int(v)
+
+
+# Fields not listed here are plain scalars: the value must have the default's exact type.
+_RULES = {
+    "light_at": _is_hhmm,
+    "dark_at": _is_hhmm,
+    "switch_method": lambda v: v in ("classic", "atomic", "system-first"),
+    "dim_dark_wallpaper": lambda v: _is_int(v) and 0 <= v <= 100,
+    "wallpaper_before": _valid_wallpaper_before,
+    "light_dark_below_lux": lambda v: _is_number(v) and 0 <= v <= 100_000,
+    "light_light_above_lux": lambda v: _is_number(v) and 0 <= v <= 100_000,
+    "light_wait_seconds": lambda v: _is_int(v) and 0 <= v <= 86_400,
+    "glass_color": lambda v: v in GLASS_COLORS,
+    "theme": lambda v: isinstance(v, str),
+    "theme_saved_wallpapers": _valid_theme_saved,
+    "widget_x": _optional_int,
+    "widget_y": _optional_int,
+    "override": lambda v: v is None or _valid_override(v),
+}
+
+
+def _valid(key: str, value, default) -> bool:
+    rule = _RULES.get(key)
+    if rule is not None:
+        return bool(rule(value))
+    return type(value) is type(default)
+
+
+def _read_json(path: Path):
+    """The parsed file, or None if it is missing or unreadable."""
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return s
+        return None
     except (OSError, ValueError) as exc:
-        log.warning("Settings unreadable (%s); using defaults", exc)
-        return s
+        log.warning("Settings file %s unreadable (%s)", path, exc)
+        return None
     if not isinstance(raw, dict):
+        log.warning("Settings file %s is not an object", path)
+        return None
+    return raw
+
+
+def load_settings(path: Path | None = None) -> Settings:
+    """Settings from `path`, falling back to its last good copy, then to defaults.
+
+    Each field is checked on its own: a bad value falls back to its default and is
+    logged; the other fields are kept.
+    """
+    path = path or settings_path()
+    raw = _read_json(path)
+    if raw is None:
+        raw = _read_json(backup_path(path))
+        if raw is not None:
+            log.warning("Using the last good copy of the settings (%s)", backup_path(path))
+    s = Settings()
+    if raw is None:
         return s
-    for key, default in asdict(Settings()).items():
-        value = raw.get(key, default)
-        if key in ("widget_x", "widget_y"):
-            ok = value is None or isinstance(value, int)
-        elif key == "override":
-            ok = value is None or _valid_override(value)
-        elif isinstance(default, float):
-            ok = isinstance(value, (int, float)) and not isinstance(value, bool)
-            value = float(value) if ok else value
-        elif key == "theme_saved_wallpapers":
-            ok = value is None or isinstance(value, dict)
-        elif key == "wallpaper_before":
-            ok = value is None or (isinstance(value, dict) and isinstance(value.get("path"), str))
-        else:
-            ok = isinstance(value, type(default))
-        if ok:
+    raw = dict(raw)
+    if "override" in raw:
+        raw["override"] = migrate_override(raw["override"])
+    defaults = asdict(Settings())
+    for key, default in defaults.items():
+        if key not in raw:
+            continue
+        value = raw[key]
+        if isinstance(default, float) and _is_number(value):
+            value = float(value)
+        if _valid(key, value, default):
             setattr(s, key, value)
-    for key, default in (("light_at", "07:00"), ("dark_at", "19:00")):
-        try:
-            parse_hhmm(getattr(s, key))
-        except ValueError:
-            setattr(s, key, default)
+        else:
+            log.warning("Setting %s=%r is invalid; using %r", key, value, default)
     if "wallpaper_active" not in raw:          # settings from 2.4: the switcher implied it
         s.wallpaper_active = s.wallpaper_switch
     if s.wallpaper_active and s.wallpaper_before is None:
         s.wallpaper_active = False             # nothing to put back
     s.dim_dark_wallpaper = max(0, min(90, round(s.dim_dark_wallpaper / 10) * 10))
-    if s.glass_color not in GLASS_COLORS:
-        s.glass_color = "mono"
-    if s.switch_method not in ("classic", "atomic", "system-first"):
-        s.switch_method = "classic"
     if s.light_at == s.dark_at:
         s.light_at, s.dark_at = "07:00", "19:00"
     return s
 
 
+def to_utc(local: datetime) -> datetime:
+    """A naive local time as an aware UTC instant."""
+    return local.astimezone(timezone.utc)
+
+
+def to_local(instant: datetime) -> datetime:
+    """An aware instant as naive local time, for comparing with datetime.now()."""
+    return instant.astimezone().replace(tzinfo=None)
+
+
+def utc_text(instant: datetime) -> str:
+    return instant.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_utc(text: str) -> datetime:
+    """An ISO time with an offset or Z, as an aware datetime. ValueError otherwise."""
+    if not isinstance(text, str):
+        raise ValueError(text)
+    when = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    if when.tzinfo is None:
+        raise ValueError(f"{text} has no UTC offset")
+    return when
+
+
+def migrate_override(value):
+    """2.8.2 stored {"theme", "until"} with a naive local time (or, hand-edited, an
+    offset). 2.8.3 stores {"theme", "until_utc"}. Anything else is dropped."""
+    if not isinstance(value, dict) or "until_utc" in value or "until" not in value:
+        return value
+    try:
+        until = datetime.fromisoformat(value["until"])
+        instant = to_utc(until) if until.tzinfo is None else until
+        return {"theme": value.get("theme"), "until_utc": utc_text(instant)}
+    except (TypeError, ValueError, OverflowError, OSError):
+        log.warning("Dropping unreadable override %r", value)
+        return None
+
+
 def _valid_override(value) -> bool:
     try:
-        return value["theme"] in (LIGHT, DARK) and bool(datetime.fromisoformat(value["until"]))
+        return set(value) == {"theme", "until_utc"} and value["theme"] in (LIGHT, DARK) and \
+            bool(parse_utc(value["until_utc"]))
     except (TypeError, KeyError, ValueError):
         return False
 
 
 def save_settings(s: Settings, path: Path | None = None) -> None:
+    """Write atomically, then refresh the last good copy. Raises OSError on failure."""
+    from . import faults
     path = path or settings_path()
     path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(asdict(s), indent=2)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(asdict(s), indent=2), encoding="utf-8")
+    faults.point("before:settings.json")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
     tmp.replace(path)
+    faults.point("after:settings.json")
+    bak = backup_path(path)
+    tmp_bak = bak.with_name(bak.name + ".tmp")
+    tmp_bak.write_text(text, encoding="utf-8")
+    tmp_bak.replace(bak)
 
 
 # ---------------------------------------------------------------- schedule
@@ -241,16 +375,21 @@ def decide(now: datetime, s: Settings) -> Decision:
     """Single source of truth for what luiimu wants right now."""
     nxt, nxt_theme = next_transition(now, s.light_time, s.dark_time)
     ov = s.override
-    if ov and now < datetime.fromisoformat(ov["until"]):
+    if ov and now < override_end(ov):
         return Decision(ov["theme"], False, nxt, nxt_theme, False)
     return Decision(scheduled_theme(now, s.light_time, s.dark_time), True,
                     nxt, nxt_theme, override_expired=ov is not None)
 
 
+def override_end(ov: dict) -> datetime:
+    """When an override ends, as naive local time (like datetime.now())."""
+    return to_local(parse_utc(ov["until_utc"]))
+
+
 def make_override(now: datetime, s: Settings, theme: str) -> dict:
     """A manual choice lasts until the next scheduled transition."""
     until, _ = next_transition(now, s.light_time, s.dark_time)
-    return {"theme": theme, "until": until.isoformat(timespec="minutes")}
+    return {"theme": theme, "until_utc": utc_text(to_utc(until))}
 
 
 def wallpaper_for(s: Settings, theme: str) -> tuple[str, str | int | None]:

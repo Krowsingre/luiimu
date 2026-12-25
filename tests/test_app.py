@@ -1,24 +1,66 @@
-"""The controller with the in-memory Windows stand-in: the wallpaper switcher end to end."""
+"""The controller with luiimu.fakes standing in for Windows, so these run on every OS,
+Windows included: the switch, its retries, and the wallpaper switcher end to end."""
+import json
+import time
+
 import pytest
 
 pytest.importorskip("PySide6")
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from luiimu import app as luiimu_app, ui, windows  # noqa: E402
+from luiimu import app as luiimu_app, ui  # noqa: E402
 from luiimu.core import load_settings  # noqa: E402
+from luiimu.fakes import FakeLightSensor, FakeWindows  # noqa: E402
+from luiimu.windows import PowerStatus  # noqa: E402
 
-pytestmark = pytest.mark.skipif(windows.IS_WINDOWS, reason="uses the in-memory stand-in")
+pytestmark = pytest.mark.controller
+
+
+class Harness:
+    def __init__(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "appdata"))
+        self.qa = QApplication.instance() or QApplication([])
+        self.tmp = tmp_path
+        self.win = FakeWindows()
+        self.asked = []
+        self.answer = True
+        self.c = None
+
+    def confirm(self, text):
+        self.asked.append(text)
+        return self.answer
+
+    def start(self):
+        self.c = luiimu_app.Luiimu(self.qa, True, self.tmp, services=self.win,
+                                   confirm=self.confirm)
+        settle(self.c)
+        return self.c
+
+    def stop(self):
+        if self.c is not None:
+            self.c.beat.stop()
+            self.c.tray.hide()
+            self.c.widget.close()
+            self.c.desktop_event.disconnect()
+
+
+def settle(c, timeout=10):
+    """Let the desktop worker finish, then deliver its results to the Qt thread."""
+    for _ in range(3):
+        assert c.desktop.wait_idle(timeout)
+        c.app.processEvents()
 
 
 @pytest.fixture
-def controller(tmp_path, monkeypatch):
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "appdata"))
-    qa = QApplication.instance() or QApplication([])
-    c = luiimu_app.Luiimu(qa, True, tmp_path)
-    yield c
-    c.beat.stop()
-    c.tray.hide()
-    c.widget.close()
+def harness(tmp_path, monkeypatch):
+    h = Harness(tmp_path, monkeypatch)
+    yield h
+    h.stop()
+
+
+@pytest.fixture
+def controller(harness):
+    return harness.start()
 
 
 def saved_values(c, **changes):
@@ -35,61 +77,63 @@ def test_switcher_on_applies_and_off_restores_the_earlier_wallpaper(controller, 
     mine, day, night = (tmp_path / n for n in ("mine.jpg", "day.jpg", "night.jpg"))
     for f in (mine, day, night):
         f.write_bytes(b"\xff\xd8")
-    windows._fake_wallpaper["path"] = str(mine)
-    theme = windows.current_theme()
+    controller.w.wallpaper = str(mine)
+    theme = controller.w.current_theme()
     controller._settings_saved(saved_values(controller, wallpaper_switch=True,
                                             light_wallpaper=str(day), dark_wallpaper=str(night)))
-    windows.wait_for_wallpaper()
+    settle(controller)
     expected = day if theme == "light" else night
-    assert windows.current_wallpaper() == str(expected)
+    assert controller.w.wallpaper == str(expected)
     assert load_settings().wallpaper_before["path"] == str(mine)
 
     controller.choose("dark" if theme == "light" else "light")    # follows the theme
-    windows.wait_for_wallpaper()
-    assert windows.current_wallpaper() == str(night if theme == "light" else day)
+    settle(controller)
+    assert controller.w.wallpaper == str(night if theme == "light" else day)
 
     controller._settings_saved(saved_values(controller, wallpaper_switch=False))
-    windows.wait_for_wallpaper()
-    assert windows.current_wallpaper() == str(mine)
+    settle(controller)
+    assert controller.w.wallpaper == str(mine)
     s = load_settings()
     assert s.wallpaper_switch is False and s.light_wallpaper == str(day)   # presets kept
 
 
-def test_quick_off_then_on_still_remembers_your_wallpaper(controller, tmp_path, monkeypatch):
+def test_quick_off_then_on_still_remembers_your_wallpaper(controller, tmp_path):
     """Windows takes a moment to set a wallpaper. Turning the switcher back on while the
     restore is still pending must not remember luiimu's picture as yours."""
-    import time
     mine, day, night = (tmp_path / n for n in ("mine.jpg", "day.jpg", "night.jpg"))
     for f in (mine, day, night):
         f.write_bytes(b"\xff\xd8")
-    windows._fake_wallpaper["path"] = str(mine)
-    slow = windows._set_wallpaper_now
-
-    def slow_set(path):
-        time.sleep(0.3)
-        slow(path)
-    monkeypatch.setattr(windows, "_set_wallpaper_now", slow_set)
+    controller.w.wallpaper = str(mine)
+    controller.w.set_wallpaper_delay = 0.3
     on = dict(wallpaper_switch=True, light_wallpaper=str(day), dark_wallpaper=str(night))
     controller._settings_saved(saved_values(controller, **on))
-    windows.wait_for_wallpaper()
+    settle(controller)
     controller._settings_saved(saved_values(controller, wallpaper_switch=False))
     controller._settings_saved(saved_values(controller, **on))       # restore still pending
     controller._settings_saved(saved_values(controller, wallpaper_switch=False))
-    windows.wait_for_wallpaper()
-    assert windows.current_wallpaper() == str(mine)
+    settle(controller)
+    assert controller.w.wallpaper == str(mine)
 
 
-def test_reuses_memory_when_your_wallpaper_never_came_back(controller, tmp_path):
+def test_turning_back_on_during_a_failed_restore_keeps_your_original(controller, tmp_path):
     mine, day, night = (tmp_path / n for n in ("mine.jpg", "day.jpg", "night.jpg"))
     for f in (mine, day, night):
         f.write_bytes(b"\xff\xd8")
-    windows._fake_wallpaper["path"] = str(mine)
+    controller.w.wallpaper = str(mine)
     on = dict(wallpaper_switch=True, light_wallpaper=str(day), dark_wallpaper=str(night))
     controller._settings_saved(saved_values(controller, **on))
-    windows.wait_for_wallpaper()
-    controller.s.wallpaper_switch = False        # as if the restore never ran
-    controller._settings_saved(saved_values(controller, **on))
-    assert controller.s.wallpaper_before["path"] == str(mine)
+    settle(controller)
+    controller.w.fail_set_wallpaper = True
+    controller._settings_saved(saved_values(controller, wallpaper_switch=False))
+    settle(controller)
+    assert controller.desktop.snapshot()["state"] == "failed"
+    controller.w.fail_set_wallpaper = False
+    controller._settings_saved(saved_values(controller, **on))       # on again
+    settle(controller)
+    assert controller.desktop.snapshot()["original"]["path"] == str(mine)
+    controller._settings_saved(saved_values(controller, wallpaper_switch=False))
+    settle(controller)
+    assert controller.w.wallpaper == str(mine)
 
 
 def image(path, color=0xFF8090A0):
@@ -103,104 +147,95 @@ def image(path, color=0xFF8090A0):
 def test_dark_mode_dims_your_wallpaper_and_light_puts_it_back(controller, tmp_path):
     from PySide6.QtGui import QColor, QImage
     mine = image(tmp_path / "mine.png", 0xFFC8C8C8)
-    windows._fake_wallpaper["path"] = mine
+    controller.w.wallpaper = mine
     controller._settings_saved(saved_values(controller, dim=50))
     controller.choose("dark")
-    windows.wait_for_wallpaper()
-    shown = windows.current_wallpaper()
+    settle(controller)
+    shown = controller.w.wallpaper
     assert "wallpaper-dim-50-" in shown
     assert QColor(QImage(shown).pixel(5, 5)).red() < 120          # about half of 200
     controller.choose("light")
-    windows.wait_for_wallpaper()
-    assert windows.current_wallpaper() == mine
+    settle(controller)
+    assert controller.w.wallpaper == mine
     assert controller.s.wallpaper_active is False
 
 
 def test_a_wallpaper_you_set_yourself_is_kept(controller, tmp_path):
     mine = image(tmp_path / "mine.png")
     newer = image(tmp_path / "newer.png")
-    windows._fake_wallpaper["path"] = mine
+    controller.w.wallpaper = mine
     controller._settings_saved(saved_values(controller, dim=30))
     controller.choose("dark")
-    windows.wait_for_wallpaper()
-    windows._fake_wallpaper["path"] = newer          # you change it in Windows Settings
+    settle(controller)
+    controller.w.wallpaper = newer          # you change it in Windows Settings
     controller.choose("light")
-    windows.wait_for_wallpaper()
-    assert windows.current_wallpaper() == newer
+    settle(controller)
+    assert controller.w.wallpaper == newer
 
 
-def test_switch_waits_for_full_screen_but_a_click_does_not(controller, monkeypatch):
+def test_switch_waits_for_full_screen_but_a_click_does_not(controller):
     controller.choose("light")
-    monkeypatch.setattr(windows, "_fake_fullscreen", True)
-    controller.s.override = {"theme": "dark", "until": "2999-01-01T00:00"}   # as if scheduled
+    controller.w.fullscreen = True
+    controller.s.override = {"theme": "dark", "until_utc": "2099-01-01T00:00:00Z"}  # scheduled
     controller.heartbeat()
-    assert windows.current_theme() == "light" and controller.held == "dark"
+    assert controller.w.current_theme() == "light" and controller.held == "dark"
     assert "after full screen" in controller.widget.info["status"]
-    monkeypatch.setattr(windows, "_fake_fullscreen", False)
+    controller.w.fullscreen = False
     controller.heartbeat()
-    assert windows.current_theme() == "dark" and controller.held is None
-    monkeypatch.setattr(windows, "_fake_fullscreen", True)
+    assert controller.w.current_theme() == "dark" and controller.held is None
+    controller.w.fullscreen = True
     controller.choose("light")                       # you clicked: no waiting
-    assert windows.current_theme() == "light"
+    assert controller.w.current_theme() == "light"
 
 
-def test_battery_saver_can_force_dark_in_auto(controller, monkeypatch):
+def test_battery_saver_can_force_dark_in_auto(controller):
     controller.choose("auto")
-    monkeypatch.setattr(windows, "_fake_power", windows.PowerStatus(True, True, 15))
+    controller.w.power = PowerStatus(True, True, 15)
     controller.set_option("dark_in_battery_saver", True)
-    assert windows.current_theme() == "dark"
+    assert controller.w.current_theme() == "dark"
     assert controller.widget.info["status"] == "auto mode: dark for battery saver"
     controller.choose("light")                       # a hand-picked mode still wins
-    assert windows.current_theme() == "light"
+    assert controller.w.current_theme() == "light"
 
 
-def test_glass_pauses_on_battery(controller, monkeypatch):
-    monkeypatch.setattr(windows, "_fake_power", windows.PowerStatus(True, False, 80))
+def test_glass_pauses_on_battery(controller):
+    controller.w.power = PowerStatus(True, False, 80)
     controller.heartbeat()
     assert controller.widget.motion_enabled is False
     controller.set_option("pause_glass_on_battery", False)
     assert controller.widget.motion_enabled is True
 
 
-class FakeSensor:
-    available = True
-
-    def __init__(self, lux):
-        self.value = lux
-
-    def lux(self):
-        return self.value
-
-
 def test_auto_follows_room_light(controller):
-    controller.sensor = FakeSensor(5)
+    controller.sensor = FakeLightSensor(5)
     controller._settings_saved(saved_values(controller, follow_light=True))
     controller.choose("auto")
-    assert windows.current_theme() == "dark"
+    assert controller.w.current_theme() == "dark"
     assert controller.widget.info["status"] == "auto mode: following room light"
     controller.sensor.value = 800                    # lights on: waits before switching
     controller.heartbeat()
-    assert windows.current_theme() == "dark"
+    assert controller.w.current_theme() == "dark"
     controller.room.wait_s = 0
     controller.heartbeat()
     controller.heartbeat()
-    assert windows.current_theme() == "light"
+    assert controller.w.current_theme() == "light"
 
 
 def test_a_builtin_picture_is_copied_and_counts_as_luiimus(controller, tmp_path):
     mine = tmp_path / "mine.jpg"
     mine.write_bytes(b"\xff\xd8")
-    windows._fake_wallpaper["path"] = str(mine)
+    controller.w.wallpaper = str(mine)
     controller._settings_saved(saved_values(controller, wallpaper_switch=True,
                                             light_wallpaper="luiimu:definition-light",
                                             dark_wallpaper="luiimu:definition-dark"))
-    windows.wait_for_wallpaper()
-    shown = windows.current_wallpaper()
-    assert shown.endswith(f"definition-{windows.current_theme()}.jpg")
-    assert str(tmp_path / "appdata") in shown and controller._is_ours(shown)
+    settle(controller)
+    shown = controller.w.wallpaper
+    assert shown.endswith(f"definition-{controller.w.current_theme()}.jpg")
+    assert str(tmp_path / "appdata") in shown
+    assert controller.desktop.snapshot()["last_applied"]["set"] == shown
     controller._settings_saved(saved_values(controller, wallpaper_switch=False))
-    windows.wait_for_wallpaper()
-    assert windows.current_wallpaper() == str(mine)
+    settle(controller)
+    assert controller.w.wallpaper == str(mine)
 
 
 def test_colour_panel_choice_is_saved(controller):
@@ -212,23 +247,23 @@ def test_a_theme_equips_its_wallpapers_and_removing_it_restores_yours(controller
     mine, day = tmp_path / "mine.jpg", tmp_path / "day.jpg"
     for f in (mine, day):
         f.write_bytes(b"\xff\xd8")
-    windows._fake_wallpaper["path"] = str(mine)
+    controller.w.wallpaper = str(mine)
     controller._settings_saved(saved_values(controller, light_wallpaper=str(day)))
     controller.set_theme_pack("winter")
-    windows.wait_for_wallpaper()
+    settle(controller)
     s = load_settings()
     assert s.theme == "winter" and s.wallpaper_switch
     assert (s.light_wallpaper, s.dark_wallpaper) == ("theme:winter:light", "theme:winter:dark")
-    shown = windows.current_wallpaper()
-    assert shown.endswith(f"theme-winter-{windows.current_theme()}.png")
+    shown = controller.w.wallpaper
+    assert shown.endswith(f"theme-winter-{controller.w.current_theme()}.png")
     assert controller.widget.theme == "winter" and isinstance(controller.widget.pal, ui.ThemeGlass)
 
     controller.set_theme_pack("summer")                  # switching themes keeps your setup
     controller.set_theme_pack("")
-    windows.wait_for_wallpaper()
+    settle(controller)
     s = load_settings()
     assert s.theme == "" and not s.wallpaper_switch and s.light_wallpaper == str(day)
-    assert windows.current_wallpaper() == str(mine)
+    assert controller.w.wallpaper == str(mine)
     assert type(controller.widget.pal) is ui.Mono
 
 
@@ -236,3 +271,257 @@ def test_the_widgets_theme_list_applies_a_theme(controller):
     controller.widget.theme_chosen.emit("summer")
     assert load_settings().theme == "summer"
     assert ("summer", "Summer") in controller.widget.theme_names
+
+
+# ---------------------------------------------------------------- 2.8.3: switch results
+
+def messages(c):
+    sent = []
+    c.tray.showMessage = lambda title, text, *a: sent.append(text)
+    return sent
+
+
+def test_a_failed_switch_is_not_counted_as_done_and_is_retried(controller, tmp_path):
+    controller.choose("light")
+    day, night = tmp_path / "day.jpg", tmp_path / "night.jpg"
+    for f in (day, night):
+        f.write_bytes(b"\xff\xd8")
+    controller._settings_saved(saved_values(controller, wallpaper_switch=True,
+                                            light_wallpaper=str(day), dark_wallpaper=str(night)))
+    settle(controller)
+    assert controller.w.wallpaper == str(day)
+    sent = messages(controller)
+    controller.w.fail_system = True                  # Windows takes half the change
+    controller.choose("dark")
+    settle(controller)
+    assert controller.w.current_theme() == "mixed" and controller.applied != "dark"
+    assert controller.w.wallpaper == str(day)        # wallpaper waits for a confirmed theme
+    assert controller.widget.info["status"] == "couldn't switch to dark · retrying"
+    controller.heartbeat()
+    controller.heartbeat()                           # still waiting: no second write, no spam
+    assert len(sent) == 1
+    controller.w.fail_system = False
+    controller.retry_at = 0                          # the retry is due
+    controller.heartbeat()
+    settle(controller)
+    assert controller.applied == "dark" and controller.w.current_theme() == "dark"
+    assert controller.w.wallpaper == str(night)
+    assert controller.failed is None and "retrying" not in controller.widget.info["status"]
+
+
+def test_retries_back_off(controller):
+    controller.choose("light")
+    controller.w.fail_apps = True
+    controller.choose("dark")
+    controller.retry_at = 0
+    controller.heartbeat()
+    assert controller.failures == 2 and controller.retry_at - time.monotonic() > 10
+
+
+def test_a_failed_broadcast_is_retried_without_rewriting(controller, monkeypatch):
+    monkeypatch.setattr(luiimu_app, "BROADCAST_RETRY_MS", (0, 0, 0))
+    controller.choose("light")
+    controller.w.fail_broadcast = True
+    controller.choose("dark")
+    assert controller.applied == "dark"              # the registry is the source of truth
+    before = controller.w.broadcasts
+    for _ in range(5):
+        controller.app.processEvents()
+        time.sleep(0.01)
+    assert controller.w.broadcasts > before
+
+
+def test_a_mixed_theme_you_set_later_is_left_alone(controller):
+    controller.choose("light")
+    controller.choose("dark")
+    controller.w.apps = "light"                      # you changed apps in Windows Settings
+    controller.heartbeat()
+    assert controller.w.current_theme() == "mixed"
+
+
+def test_a_crash_inside_set_theme_is_a_failed_switch(controller):
+    controller.choose("light")
+
+    def boom(*a):
+        raise RuntimeError("bug")
+    controller.w.set_theme = boom
+    controller.choose("dark")
+    assert controller.failed == "dark" and controller.applied != "dark"
+
+
+# ---------------------------------------------------------------- 2.8.3: the desktop
+
+def pictures(tmp_path):
+    out = []
+    for n in ("mine.jpg", "day.jpg", "night.jpg"):
+        (tmp_path / n).write_bytes(b"\xff\xd8 " + n.encode())
+        out.append(tmp_path / n)
+    return out
+
+
+def test_the_first_time_asks_and_cancel_leaves_the_desktop_alone(harness, tmp_path):
+    mine, day, night = pictures(tmp_path)
+    harness.win.wallpaper = str(mine)
+    harness.answer = False
+    c = harness.start()
+    c.choose("light")
+    c._settings_saved(saved_values(c, wallpaper_switch=True, light_wallpaper=str(day),
+                                   dark_wallpaper=str(night)))
+    settle(c)
+    assert len(harness.asked) == 1 and "slideshow" in harness.asked[0]
+    assert c.w.wallpaper == str(mine) and not load_settings().wallpaper_switch
+    harness.answer = True
+    c._settings_saved(saved_values(c, wallpaper_switch=True, light_wallpaper=str(day),
+                                   dark_wallpaper=str(night)))
+    settle(c)
+    assert c.w.wallpaper == str(day) and load_settings().wallpaper_notice_seen
+    c._settings_saved(saved_values(c, wallpaper_switch=False))
+    c._settings_saved(saved_values(c, wallpaper_switch=True))
+    settle(c)
+    assert len(harness.asked) == 2                   # only until you said yes once
+
+
+def test_a_wallpaper_you_change_pauses_switching_until_you_resume(controller, tmp_path):
+    mine, day, night = pictures(tmp_path)
+    newer = tmp_path / "newer.jpg"
+    newer.write_bytes(b"\xff\xd8 newer")
+    controller.choose("light")
+    controller.w.wallpaper = str(mine)
+    sent = messages(controller)
+    controller._settings_saved(saved_values(controller, wallpaper_switch=True,
+                                            light_wallpaper=str(day), dark_wallpaper=str(night)))
+    settle(controller)
+    controller.w.wallpaper = str(newer)              # you, in Windows Settings
+    controller.choose("dark")
+    settle(controller)
+    assert controller.w.wallpaper == str(newer)      # kept
+    assert controller.desktop_state == "suspended" and controller.widget.wallpaper_paused
+    assert any("paused" in m for m in sent)
+    controller.choose("light")
+    settle(controller)
+    assert controller.w.wallpaper == str(newer)      # still paused
+    controller.resume_wallpaper()
+    settle(controller)
+    assert controller.w.wallpaper == str(day)
+    assert controller.desktop.snapshot()["original"]["path"] == str(newer)
+    controller._settings_saved(saved_values(controller, wallpaper_switch=False))
+    settle(controller)
+    assert controller.w.wallpaper == str(newer)      # your newer choice comes back
+
+
+def test_a_luiimu_picture_you_pick_yourself_is_still_your_choice(controller, tmp_path):
+    mine, day, night = pictures(tmp_path)
+    controller.choose("light")
+    controller.w.wallpaper = str(mine)
+    controller._settings_saved(saved_values(controller, wallpaper_switch=True,
+                                            light_wallpaper=str(day), dark_wallpaper=str(night)))
+    settle(controller)
+    controller.w.wallpaper = str(night)              # one of luiimu's presets, chosen by you
+    controller.choose("light")                       # still light: luiimu would show day
+    settle(controller)
+    assert controller.desktop_state == "suspended" and controller.w.wallpaper == str(night)
+
+
+def test_missing_settings_while_active_puts_your_wallpaper_back(harness, tmp_path):
+    mine, day, night = pictures(tmp_path)
+    harness.win.wallpaper = str(mine)
+    c = harness.start()
+    c._settings_saved(saved_values(c, wallpaper_switch=True, light_wallpaper=str(day),
+                                   dark_wallpaper=str(night)))
+    settle(c)
+    harness.stop()
+    appdata = tmp_path / "appdata" / "luiimu"
+    (appdata / "settings.json").unlink()
+    (appdata / "settings.json.bak").unlink()          # both gone
+    harness.c = None
+    c = harness.start()
+    assert c.w.wallpaper == str(mine)
+    assert json.loads((appdata / "desktop.json").read_text())["state"] == "inactive"
+
+
+def test_a_2_8_2_setup_is_migrated(harness, tmp_path):
+    mine, day, night = pictures(tmp_path)
+    appdata = tmp_path / "appdata" / "luiimu"
+    appdata.mkdir(parents=True)
+    copy = appdata / "wallpaper-before.jpg"
+    copy.write_bytes(mine.read_bytes())
+    (appdata / "settings.json").write_text(json.dumps({
+        "wallpaper_switch": True, "light_wallpaper": str(day), "dark_wallpaper": str(night),
+        "wallpaper_active": True,
+        "wallpaper_before": {"path": str(mine), "style": {"WallpaperStyle": "6"},
+                             "copy": str(copy)},
+        "override": {"theme": "light", "until": "2099-01-01T07:00"}}))
+    harness.win.wallpaper = str(day)                  # 2.8.2's preset is showing
+    c = harness.start()
+    rec = c.desktop.snapshot()
+    assert rec["state"] == "active" and rec["original"]["path"] == str(mine)
+    assert rec["original"]["backup"] == "wallpaper-before.jpg"
+    c._settings_saved(saved_values(c, wallpaper_switch=False))
+    settle(c)
+    assert c.w.wallpaper == str(mine) and c.w.style["WallpaperStyle"] == "6"
+
+
+def test_a_damaged_desktop_record_changes_nothing(harness, tmp_path):
+    mine, day, night = pictures(tmp_path)
+    appdata = tmp_path / "appdata" / "luiimu"
+    appdata.mkdir(parents=True)
+    (appdata / "desktop.json").write_text("{ nope")
+    (appdata / "settings.json").write_text(json.dumps({
+        "wallpaper_switch": True, "light_wallpaper": str(day), "dark_wallpaper": str(night),
+        "wallpaper_notice_seen": True}))
+    harness.win.wallpaper = str(mine)
+    c = harness.start()
+    assert c.w.wallpaper == str(mine)
+    assert list(appdata.glob("desktop.json.corrupt-*"))
+
+
+def test_the_ui_thread_never_waits_for_a_slow_wallpaper(controller, tmp_path):
+    mine, day, night = pictures(tmp_path)
+    controller.w.wallpaper = str(mine)
+    controller.w.set_wallpaper_delay = 1.0
+    started = time.monotonic()
+    controller._settings_saved(saved_values(controller, wallpaper_switch=True,
+                                            light_wallpaper=str(day), dark_wallpaper=str(night)))
+    controller.choose("dark")
+    controller._settings_saved(saved_values(controller, wallpaper_switch=False))
+    assert time.monotonic() - started < 0.5
+    settle(controller)
+    assert controller.w.wallpaper == str(mine)
+
+
+def test_quitting_does_not_wait(controller, tmp_path):
+    controller.w.set_wallpaper_delay = 2.0
+    mine, day, night = pictures(tmp_path)
+    controller.w.wallpaper = str(mine)
+    controller._settings_saved(saved_values(controller, wallpaper_switch=True,
+                                            light_wallpaper=str(day), dark_wallpaper=str(night)))
+    started = time.monotonic()
+    controller.quit()
+    assert time.monotonic() - started < 0.5
+    controller.w.set_wallpaper_delay = 0
+    settle(controller)
+
+
+def test_resume_in_the_tray_only_when_paused(controller):
+    controller._populate_tray_menu()
+    labels = [a.text() for a in controller.menu.actions()]
+    assert "Resume wallpaper switching" not in labels
+    controller.desktop_state = "suspended"
+    controller._populate_tray_menu()
+    assert "Resume wallpaper switching" in [a.text() for a in controller.menu.actions()]
+
+
+def test_a_failed_restore_warns_once_and_keeps_the_record(controller, tmp_path):
+    mine, day, night = pictures(tmp_path)
+    controller.w.wallpaper = str(mine)
+    controller._settings_saved(saved_values(controller, wallpaper_switch=True,
+                                            light_wallpaper=str(day), dark_wallpaper=str(night)))
+    settle(controller)
+    sent = messages(controller)
+    mine.unlink()
+    for f in (tmp_path / "appdata" / "luiimu").glob("wallpaper-before-*"):
+        f.unlink()                                    # original and backup both gone
+    controller._settings_saved(saved_values(controller, wallpaper_switch=False))
+    settle(controller)
+    assert controller.desktop_state == "failed" and len(sent) == 1
+    assert load_settings().wallpaper_active is True   # 2.8.2's keys still say so

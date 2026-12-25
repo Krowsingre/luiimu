@@ -9,10 +9,9 @@ and tested; it never pretends to change anything real.
 from __future__ import annotations
 
 import os
-import queue
 import sys
-import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from .core import APP_NAME, DARK, LIGHT, app_dir, log
@@ -147,44 +146,105 @@ def _broadcast() -> tuple[bool, int]:
     return bool(ok), 0 if ok else ctypes.get_last_error()
 
 
-def set_theme(theme: str, method: str = DEFAULT_METHOD) -> None:
-    """Switch Windows to `theme` using `method`. Raises OSError if every write fails."""
+@dataclass(frozen=True)
+class SwitchResult:
+    """What a theme switch actually achieved, read back from the registry.
+
+    apps_theme / system_theme: LIGHT, DARK, or None if unreadable.
+    registry_ok: both values now equal the request.
+    broadcast_ok: the change was announced to running apps.
+    """
+    requested: str
+    apps_theme: str | None
+    system_theme: str | None
+    registry_ok: bool
+    broadcast_ok: bool
+    error: str | None = None
+
+    @property
+    def confirmed(self) -> str:
+        """'light', 'dark', 'mixed' or 'unknown'."""
+        return confirmed_theme(self.apps_theme, self.system_theme)
+
+
+def confirmed_theme(apps: str | None, system: str | None) -> str:
+    if apps is None or system is None:
+        return "unknown"
+    return apps if apps == system else "mixed"
+
+
+def _read_back() -> tuple[str | None, str | None]:
+    try:
+        v = _read_values()
+    except OSError:
+        return None, None
+    as_theme = lambda x: LIGHT if x else DARK  # noqa: E731
+    return as_theme(v["AppsUseLightTheme"]), as_theme(v["SystemUsesLightTheme"])
+
+
+def broadcast() -> bool:
+    """Tell running apps the theme changed, without writing anything."""
+    if not IS_WINDOWS:
+        return True
+    ok, err = _broadcast()
+    log.info("Broadcast: ok=%s err=%s", ok, err)
+    return ok
+
+
+def set_theme(theme: str, method: str = DEFAULT_METHOD) -> SwitchResult:
+    """Switch Windows to `theme` using `method`, then read the registry back.
+
+    Never raises for a Windows failure: the result says what happened.
+    """
     if theme not in (LIGHT, DARK):
         raise ValueError(theme)
     if method not in METHODS:
         method = DEFAULT_METHOD
     started = time.perf_counter()
     want = 1 if theme == LIGHT else 0
-    before = _read_values()
+    try:
+        before = _read_values()
+    except OSError as exc:
+        log.warning("Could not read the theme before switching: %s", exc)
+        return SwitchResult(theme, None, None, False, False, str(exc))
     todo = [name for name in VALUES if before[name] != want]
     if not todo:
         log.info("Switch to %s skipped: already set", theme)
-        return
+        apps, system = _read_back()
+        return SwitchResult(theme, apps, system, apps == system == theme, True)
     if not IS_WINDOWS:
         _fake.update({name: want for name in todo})
         log.info("Switch to %s via %s (simulated, not Windows)", theme, method)
-        return
+        return SwitchResult(theme, theme, theme, True, True)
 
-    used = method
-    if method == "atomic":
-        try:
-            _write_transacted(todo, want)
-        except OSError as exc:
-            log.warning("Registry transaction failed (%s); falling back to classic", exc)
-            used = "classic"
+    used, error = method, None
+    try:
+        if method == "atomic":
+            try:
+                _write_transacted(todo, want)
+            except OSError as exc:
+                log.warning("Registry transaction failed (%s); falling back to classic", exc)
+                used = "classic"
+                _write_plain(todo, want)
+        elif method == "system-first":
+            _write_plain(sorted(todo, key=lambda n: n != "SystemUsesLightTheme"), want)
+        else:
             _write_plain(todo, want)
-    elif method == "system-first":
-        _write_plain(sorted(todo, key=lambda n: n != "SystemUsesLightTheme"), want)
-    else:
-        _write_plain(todo, want)
+    except OSError as exc:
+        error = str(exc)
+        log.warning("Writing the theme failed: %s", exc)
     wrote = time.perf_counter()
 
     ok, err = _broadcast()
     done = time.perf_counter()
-    log.info("Switch to %s via %s: wrote %s in %.1f ms; broadcast %s in %.1f ms; total %.1f ms",
-             theme, used, "+".join(todo), (wrote - started) * 1000,
-             f"ok={ok} err={err}",
-             (done - wrote) * 1000, (done - started) * 1000)
+    apps, system = _read_back()
+    registry_ok = apps == system == theme
+    log.info("Switch to %s via %s: wrote %s in %.1f ms; broadcast %s in %.1f ms; total %.1f ms; "
+             "now apps=%s system=%s", theme, used, "+".join(todo), (wrote - started) * 1000,
+             f"ok={ok} err={err}", (done - wrote) * 1000, (done - started) * 1000, apps, system)
+    if not registry_ok and error is None:
+        error = f"Windows reports apps={apps}, system={system}"
+    return SwitchResult(theme, apps, system, registry_ok, ok, error)
 
 
 # ---------------------------------------------------------------- start with Windows
@@ -248,9 +308,9 @@ def describe_platform() -> str:
 
 # ---------------------------------------------------------------- wallpaper
 #
-# Documented SystemParametersInfo calls only. Setting a wallpaper can take a moment
-# (Windows re-encodes the image) and broadcasts a setting change synchronously, so
-# apply and restore run on one background thread, in order.
+# Documented SystemParametersInfo calls only. These block (Windows re-encodes the
+# picture and broadcasts the change), so luiimu calls them only from desktop.py's
+# worker thread, never from the UI thread.
 
 DESKTOP = r"Control Panel\Desktop"
 STYLE_VALUES = ("WallpaperStyle", "TileWallpaper")      # fill / fit / tile, kept as found
@@ -260,36 +320,9 @@ SPIF_UPDATEINIFILE, SPIF_SENDCHANGE = 0x01, 0x02
 if not IS_WINDOWS:
     _fake_wallpaper = {"path": "", "WallpaperStyle": "10", "TileWallpaper": "0"}
 
-_wallpaper_jobs: queue.Queue | None = None
-
-
-def _run_in_background(fn, *args) -> None:
-    global _wallpaper_jobs
-    if _wallpaper_jobs is None:
-        _wallpaper_jobs = queue.Queue()
-
-        def worker():
-            while True:
-                job, job_args = _wallpaper_jobs.get()
-                try:
-                    job(*job_args)
-                except Exception:      # a failed wallpaper must never take the app down
-                    log.exception("Wallpaper job failed")
-        threading.Thread(target=worker, name="wallpaper", daemon=True).start()
-    _wallpaper_jobs.put((fn, args))
-
-
-def wait_for_wallpaper(timeout: float = 5.0) -> None:
-    """Tests and shutdown: let queued wallpaper jobs finish."""
-    if _wallpaper_jobs is None:
-        return
-    done = threading.Event()
-    _wallpaper_jobs.put((done.set, ()))
-    done.wait(timeout)
-
 
 def current_wallpaper() -> str:
-    """Path of the desktop picture; '' for a solid colour."""
+    """Path of the desktop picture; '' for a solid colour. Raises OSError."""
     if not IS_WINDOWS:
         return _fake_wallpaper["path"]
     buf = ctypes.create_unicode_buffer(1024)
@@ -298,7 +331,8 @@ def current_wallpaper() -> str:
     return buf.value
 
 
-def _set_wallpaper_now(path: str) -> None:
+def set_wallpaper(path: str) -> None:
+    """Show `path` ('' = solid colour) on the desktop. Blocks. Raises OSError."""
     started = time.perf_counter()
     if not IS_WINDOWS:
         _fake_wallpaper["path"] = path
@@ -314,27 +348,7 @@ def same_path(a: str, b: str) -> bool:
         if a and b else a == b
 
 
-def apply_wallpaper_now(path: str) -> None:
-    """Show `path` unless it already is. Blocks; call from a background job."""
-    if not Path(path).is_file():
-        log.warning("Wallpaper %s not found; leaving the desktop as it is", path)
-        return
-    if same_path(current_wallpaper(), path):
-        return
-    _set_wallpaper_now(path)
-
-
-def apply_wallpaper(path: str) -> None:
-    """Show `path` on the desktop, unless it already is. Runs in the background."""
-    _run_in_background(apply_wallpaper_now, path)
-
-
-def run_in_background(fn, *args) -> None:
-    """Queue `fn` behind any pending wallpaper changes."""
-    _run_in_background(fn, *args)
-
-
-def _read_style() -> dict[str, str]:
+def read_style() -> dict[str, str]:
     if not IS_WINDOWS:
         return {k: _fake_wallpaper[k] for k in STYLE_VALUES}
     out = {}
@@ -347,9 +361,9 @@ def _read_style() -> dict[str, str]:
     return out
 
 
-def _write_style(style: dict) -> None:
+def write_style(style: dict) -> None:
     if not IS_WINDOWS:
-        _fake_wallpaper.update(style)
+        _fake_wallpaper.update({k: v for k, v in style.items() if k in STYLE_VALUES})
         return
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, DESKTOP, 0, winreg.KEY_SET_VALUE) as key:
         for name, value in style.items():
@@ -357,81 +371,19 @@ def _write_style(style: dict) -> None:
                 winreg.SetValueEx(key, name, 0, winreg.REG_SZ, str(value))
 
 
-def _transcoded_wallpaper():
+def transcoded_wallpaper() -> Path | None:
     """Windows' own copy of the current picture, which survives the original being deleted."""
     appdata = os.environ.get("APPDATA")
     return Path(appdata) / "Microsoft" / "Windows" / "Themes" / "TranscodedWallpaper" \
-        if appdata else None
+        if appdata and IS_WINDOWS else None
 
 
-def _image_suffix(data: bytes) -> str:
+def image_suffix(data: bytes) -> str:
     if data.startswith(b"\x89PNG"):
         return ".png"
     if data.startswith(b"BM"):
         return ".bmp"
     return ".jpg"     # Windows re-encodes most pictures to JPEG
-
-
-def capture_wallpaper(folder) -> dict:
-    """Remember the desktop as it is now, so restore_wallpaper can put it back.
-
-    Keeps the path, the fit/fill style, and a private copy of the picture: the original
-    may be deleted later, and Windows' own copy is overwritten by the next wallpaper.
-    """
-    path = current_wallpaper()
-    saved = {"path": path, "style": _read_style(), "copy": ""}
-    source = Path(path) if path and Path(path).is_file() else None
-    transcoded = _transcoded_wallpaper()
-    if path and (source is None or (transcoded and same_path(path, str(transcoded)))) and \
-            transcoded and transcoded.is_file():
-        source = transcoded                     # a solid colour ('' path) needs no copy
-    if source is not None:
-        try:
-            data = source.read_bytes()
-            folder = Path(folder)
-            folder.mkdir(parents=True, exist_ok=True)
-            for old in folder.glob("wallpaper-before.*"):
-                old.unlink()
-            copy = folder / ("wallpaper-before" + _image_suffix(data))
-            copy.write_bytes(data)
-            saved["copy"] = str(copy)
-        except OSError:
-            log.warning("Could not keep a copy of the current wallpaper", exc_info=True)
-    log.info("Remembered wallpaper %s (style %s, copy %s)", path or "(solid colour)",
-             saved["style"], saved["copy"] or "none")
-    return saved
-
-
-def restore_wallpaper(saved: dict, is_ours=None) -> None:
-    """Put back what capture_wallpaper saw. Runs in the background, after any pending apply.
-
-    is_ours(path) tells luiimu's own pictures apart. If the desktop shows something that
-    is neither luiimu's nor the remembered wallpaper, you changed it yourself while
-    luiimu's picture was up; that choice is kept.
-    """
-    def job():
-        path, copy = saved.get("path", ""), saved.get("copy", "")
-        if is_ours is not None:
-            now = current_wallpaper()
-            if now and not is_ours(now) and not same_path(now, path) and \
-                    not (copy and same_path(now, copy)):
-                log.info("Desktop changed to %s while luiimu's picture was up; keeping it", now)
-                return
-        transcoded = _transcoded_wallpaper()
-        original_ok = path and Path(path).is_file() and \
-            not (transcoded and same_path(path, str(transcoded)))
-        if not path:
-            target = ""                         # it was a solid colour
-        elif original_ok:
-            target = path
-        elif copy and Path(copy).is_file():
-            target = copy
-        else:
-            log.warning("Previous wallpaper %s is gone and no copy was kept", path)
-            return
-        _write_style(saved.get("style", {}))
-        _set_wallpaper_now(target)
-    _run_in_background(job)
 
 
 # ---------------------------------------------------------------- power, full screen, light

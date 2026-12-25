@@ -1,5 +1,50 @@
 # Changelog
 
+## 2.8.3
+
+A reliability release: no new features. Everything here fixes something that could go
+wrong in 2.8.2.
+
+- **A switch Windows refuses is no longer counted as done.** luiimu now reads both theme
+  values back after switching. If Windows didn't take the change, or took only half of it,
+  the status line says *couldn't switch to dark · retrying*, the wallpaper waits for the
+  theme, and luiimu tries again (5 s, 15 s, 1 min, then every 5 min) with one notification
+  instead of one per try. If only the announcement to other apps failed, only that is
+  repeated.
+- **Your wallpaper is safer.**
+  - Before luiimu first replaces your desktop picture, it explains what it will do and
+    asks.
+  - The copy of your picture is checked byte for byte and saved, together with a record
+    of what to put back, *before* anything changes. If that can't be saved, luiimu leaves
+    the desktop alone and tells you. (2.8.2 could delete its only copy, or go ahead
+    without one.)
+  - Turning switching off forgets your original only once it is really back on screen.
+    If putting it back fails, luiimu says so once, keeps everything, and tries again later.
+  - Closing luiimu, or a crash, in the middle of a change no longer loses anything: the
+    next start finishes or undoes it.
+  - The widget never freezes waiting for Windows to set a picture, and exiting no longer
+    waits for it.
+- **If you change the wallpaper yourself, luiimu stops switching it** (for that screen)
+  until you click *resume* in the theme panel or Tray > Resume wallpaper switching. This
+  also applies if you pick one of luiimu's own pictures yourself.
+- **A hand-edited manual hold can no longer stop the schedule.** A Light/Dark hold now
+  ends at a stored UTC time. 2.8.2's holds are converted when 2.8.3 starts.
+- **Settings are checked one by one.** A bad value falls back to its own default without
+  resetting the others, and luiimu keeps a last good copy (`settings.json.bak`) to use if
+  the file is damaged or missing.
+- **Builds can't lose your files.** `build.bat` now builds into `build\stage`, copies
+  Wallpapers, Themes and the new Music folder (keeping what you added), checks every file
+  by SHA-256, runs a self-test of the built exe, and only then swaps it in. If anything
+  fails, `dist\luiimu` stays as it was, and the build before is kept in
+  `dist\luiimu.previous`. A file from the current build that would go missing stops the
+  build.
+- **Tests run in stages and on Windows too.** The controller tests no longer skip
+  themselves on Windows. Every test must belong to a stage, and the build stops if a
+  required stage skips or misses any test. A crash test interrupts every save and
+  wallpaper call in turn and checks that the next start recovers.
+- New: `luiimu.exe --self-test --report <file>`, and `tools\perf.py` to measure startup,
+  idle CPU, memory and size against earlier releases.
+
 ## 2.8.2
 
 - Removed desktop auto-scroll and its global shortcut. Firefox can now receive Ctrl+Space for Luiimu Smooth Scroll.

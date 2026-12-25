@@ -1,0 +1,157 @@
+"""`luiimu.exe --self-test --report <file>`: checks a packaged build, and changes nothing.
+
+It runs before logging and the single-instance check. Settings and data go to a
+temporary folder, and Windows is replaced by luiimu.fakes, so it never changes the real
+theme, wallpaper, startup entry or a running copy of luiimu.
+
+The report is JSON: {"version", "ok", "expected_count", "checks": [{"name", "ok",
+"detail"}]}. The build trusts it only if every check ran and passed, not because the
+exit code was 0.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import traceback
+from pathlib import Path
+
+
+def _check_assets():
+    from .core import resource
+    names = ["icon.ico", "icon.png"] + [f"fonts/Echolume-{w}.ttf"
+                                        for w in ("Light", "Regular", "Medium", "SemiBold")]
+    missing = [n for n in names if not resource(n).is_file()]
+    assert not missing, f"missing assets: {missing}"
+    return f"{len(names)} files"
+
+
+def _check_fonts():
+    from PySide6.QtGui import QFontDatabase
+    from PySide6.QtWidgets import QApplication
+    from .core import resource
+    if QApplication.instance() is None:
+        _check_fonts.app = QApplication(["luiimu-selftest"])
+    loaded = [QFontDatabase.addApplicationFont(str(f))
+              for f in sorted(resource("fonts").glob("*.ttf"))]
+    assert loaded and all(i >= 0 for i in loaded), f"font ids {loaded}"
+    return f"{len(loaded)} fonts"
+
+
+def _check_themes():
+    from . import themes
+    found = themes.catalog()
+    assert found, f"no theme packs in {themes.folder()}"
+    assert all(t.palette for t in found), "a theme has no palette"
+    return ", ".join(t.slug for t in found)
+
+
+def _check_wallpapers():
+    from . import wallpapers
+    found = wallpapers.catalog()
+    assert found, f"no pictures in {wallpapers.folder()}"
+    return f"{len(found)} entries"
+
+
+def _check_settings(tmp: Path):
+    from .core import Settings, backup_path, load_settings, save_settings
+    path = tmp / "settings.json"
+    s = Settings(light_at="06:45", dim_dark_wallpaper=30)
+    save_settings(s, path)
+    assert load_settings(path) == s, "round trip"
+    path.write_text("broken", encoding="utf-8")
+    assert load_settings(path) == s, "the last good copy was not used"
+    assert backup_path(path).is_file()
+    return "round trip and last good copy"
+
+
+def _check_override_migration(tmp: Path):
+    from .core import load_settings
+    path = tmp / "old.json"
+    path.write_text(json.dumps({"override": {"theme": "dark",
+                                             "until": "2099-01-01T07:00+00:00"}}))
+    ov = load_settings(path).override
+    assert ov == {"theme": "dark", "until_utc": "2099-01-01T07:00:00Z"}, ov
+    return "2.8.2 override migrated"
+
+
+def _check_desktop(tmp: Path):
+    from .desktop import Desktop, Target
+    from .fakes import FakeWindows
+    w = FakeWindows()
+    mine, day = tmp / "mine.jpg", tmp / "day.jpg"
+    mine.write_bytes(b"\xff\xd8 mine")
+    day.write_bytes(b"\xff\xd8 day")
+    w.wallpaper = str(mine)
+    d = Desktop(w, tmp / "desk")
+    d.request(Target("picture", True, lambda src: str(day)))
+    assert d.wait_idle(10) and w.wallpaper == str(day), w.wallpaper
+    assert d.snapshot()["state"] == "active"
+    d.request(Target("own", False))
+    assert d.wait_idle(10) and w.wallpaper == str(mine), w.wallpaper
+    assert d.snapshot()["state"] == "inactive"
+    return "apply and restore"
+
+
+def _check_theme_result():
+    from .fakes import FakeWindows
+    w = FakeWindows()
+    w.fail_system = True
+    r = w.set_theme("dark")
+    assert not r.registry_ok and r.confirmed == "mixed", r
+    return "mixed result detected"
+
+
+CHECKS = (
+    ("assets", lambda tmp: _check_assets()),
+    ("fonts", lambda tmp: _check_fonts()),
+    ("themes", lambda tmp: _check_themes()),
+    ("wallpapers", lambda tmp: _check_wallpapers()),
+    ("settings", _check_settings),
+    ("override-migration", _check_override_migration),
+    ("desktop-state-machine", _check_desktop),
+    ("theme-result", lambda tmp: _check_theme_result()),
+)
+
+
+def _run_checks(tmp: Path, results: list) -> None:
+    for name, check in CHECKS:
+        folder = tmp / name
+        folder.mkdir()
+        try:
+            detail = check(folder)
+            results.append({"name": name, "ok": True, "detail": detail})
+        except Exception as exc:                         # report every failure
+            results.append({"name": name, "ok": False,
+                            "detail": f"{type(exc).__name__}: {exc}",
+                            "trace": traceback.format_exc(limit=5)})
+
+
+def run(report: str | None) -> int:
+    from .core import APP_VERSION
+    results = []
+    saved_env = {k: os.environ.get(k) for k in ("LOCALAPPDATA", "APPDATA")}
+    with tempfile.TemporaryDirectory(prefix="luiimu-selftest-",
+                                     ignore_cleanup_errors=True) as tmp_name:
+        tmp = Path(tmp_name)
+        os.environ["LOCALAPPDATA"] = str(tmp / "appdata")     # nothing real is touched
+        os.environ["APPDATA"] = str(tmp / "roaming")
+        try:
+            _run_checks(tmp, results)
+        finally:
+            for k, v in saved_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+    ok = len(results) == len(CHECKS) and all(r["ok"] for r in results)
+
+    out = {"version": APP_VERSION, "ok": ok, "expected_count": len(CHECKS),
+           "checks": results}
+    text = json.dumps(out, indent=2)
+    if report:
+        Path(report).write_text(text, encoding="utf-8")
+    else:
+        sys.stdout.write(text + "\n")
+    return 0 if ok else 1

@@ -5,6 +5,8 @@ import pytest
 
 from luiimu import themes, wallpapers
 
+pytestmark = pytest.mark.unit
+
 
 @pytest.fixture
 def folder(tmp_path, monkeypatch):

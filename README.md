@@ -1,4 +1,4 @@
-# luiimu 2.8.2
+# luiimu 2.8.3
 
 Automatic light/dark transitions for Windows 11, with a frosted-glass widget, a tray icon
 settings built into the widget, and optional light and dark wallpapers.
@@ -12,26 +12,42 @@ Python + PySide6 + PyInstaller. The code is split by job:
 | `luiimu/ui.py` | The widget, its built-in Settings panel and the painted glass. |
 | `luiimu/themes.py` | Theme packs from the Themes folder (theme.json). No Qt. |
 | `luiimu/wallpapers.py` | The built-in wallpapers and finding your pictures. No Qt. |
+| `luiimu/desktop.py` | Owns the desktop picture: the backup of yours, what luiimu applied, and putting yours back. Every step runs on one worker thread and is recorded in `desktop.json`, so an interrupted run is finished at the next start. |
+| `luiimu/fakes.py` | A pretend Windows, for the controller tests (on every OS) and `--self-test`. |
+| `luiimu/selftest.py` | `luiimu.exe --self-test --report <file>`: checks a build without touching anything real. |
+| `luiimu/faults.py` | Named crash points, so the tests can interrupt every save and wallpaper call. |
 | `luiimu/imaging.py` | The dimmed copy of your wallpaper (runs in the background). |
 | `luiimu/glass_motion.py` | The maths behind the glass animation. No Qt. |
 | `luiimu/app.py` | Wires it together: one heartbeat, the tray, Escape keys, single instance. |
 | `luiimu/bench.py` | Measures how fast the screen finishes switching. See SWITCHING.md. |
-| `tests/` | Schedule, settings, glass maths, benchmark maths, and the widget painted off-screen. |
+| `tests/` | In stages: `unit`, `controller`, `qt`, `win` (real Windows, opt-in) and `packaged` (the built exe). Every test must have exactly one stage. |
+| `tools/build.py` | The build that `build.bat` runs: tests, PyInstaller into `build\stage`, content checks, deploy with rollback. |
+| `tools/perf.py` | Startup, idle CPU, memory and size of a build, compared with earlier releases. |
 
 ## Build and run
 
 1. Exit any running luiimu from its tray.
-2. Run `build.bat`. It installs dependencies, runs the tests, then builds.
+2. Run `build.bat`. It installs dependencies, runs each test stage (it stops if any test
+   fails or is skipped), builds into `build\stage`, copies Wallpapers, Themes and Music
+   (yours from the current `dist\luiimu` win, and every file is checked by SHA-256),
+   runs the packaged self-test, and only then swaps the new build in. If anything fails,
+   `dist\luiimu` is left as it was. The build before is kept in `dist\luiimu.previous`.
 3. Launch `dist\luiimu\luiimu.exe`. Keep the `dist\luiimu` folder together.
 
-To run from source: `py run.py`. To run the tests: `py -m pytest`.
+To run from source: `py run.py`. To run the tests: `py -m pytest` (or one stage:
+`py -m pytest -m controller`). The real-Windows tests change the theme and wallpaper for a
+moment and put them back; run them with `set LUIIMU_INTEGRATION=1` first, ideally in
+Windows Sandbox.
 
 Command line:
 
 - `luiimu.exe --background` starts with the widget hidden. Start with Windows uses this.
 - `luiimu.exe --switch dark` (or `light`) switches once and exits, with no window. Add
   `--method classic`, `atomic` or `system-first` to choose how.
+- `luiimu.exe --self-test --report report.json` checks a build and changes nothing.
 - `py -m luiimu.bench` runs the switch benchmark.
+- `py tools\perf.py measure dist\luiimu\luiimu.exe --out perf\baseline-2.8.3.json`
+  measures a build; `py tools\perf.py compare` checks it against earlier ones.
 
 ## How it behaves
 
@@ -43,6 +59,11 @@ Command line:
   right now, and switches only when that answer changes. Sleep, a clock change and a
   restart are handled the same way. If you change the theme yourself in Windows Settings,
   luiimu leaves it alone until the next transition.
+- **A switch Windows refuses is retried.** luiimu reads both theme values back after
+  every switch. If Windows didn't take the change (or took only half of it), the switch
+  isn't counted as done: the status line says *couldn't switch to dark · retrying*, the
+  wallpaper waits, and luiimu tries again after 5 s, 15 s, 1 min, then every 5 min. You
+  get one notification per request, not one per try.
 - **Widget (320 × 130).**
   - The header has four buttons. The gear, theme and minimize icons are drawn at one
     size and line weight; the chevrons keep their own:
@@ -77,13 +98,25 @@ Command line:
     `<name>-dark.jpg` make a pair; any other picture is a single choice. They are saved
     by name, not path, and copied to `%LOCALAPPDATA%\luiimu\wallpapers\` when first
     shown, so Windows always has a file that stays put.
-  - **Turning it on:** luiimu remembers the desktop exactly as it is: the picture, its
-    fit or fill setting, and a private copy of the picture in case the original is later
-    deleted. It then shows the picture for the current mode, and changes it with every
-    theme switch, scheduled or manual.
-  - **Turning it off:** luiimu puts that remembered desktop back. Your two pictures stay
-    chosen for next time. If you changed the wallpaper yourself in Windows while a
-    luiimu picture was up, your newer choice is kept instead.
+  - **Turning it on:** the first time, luiimu explains what it will do and asks
+    (Continue / Cancel). It then remembers the desktop exactly as it is: the picture, its
+    fit or fill setting, and a private copy of the picture, checked byte for byte, in
+    case the original is later deleted. That record is saved in
+    `%LOCALAPPDATA%\luiimu\desktop.json` *before* anything changes; if it can't be
+    saved, luiimu leaves your desktop alone and says so. It then shows the picture for
+    the current mode, and changes it with every theme switch, scheduled or manual.
+  - **Turning it off:** luiimu puts that remembered desktop back, and only forgets it
+    once Windows shows it again. If that fails (for example, both the picture and its
+    copy are gone), luiimu says so once, keeps the record, and tries again later. Your
+    two pictures stay chosen for next time.
+  - **If you change the wallpaper yourself** while luiimu's picture is up (in Windows
+    Settings, or by picking one of luiimu's pictures yourself), luiimu stops switching
+    it: *paused: changed outside luiimu* shows under *switch backgrounds with mode*.
+    Click *resume* by the Background / Wallpaper caption, or Tray > Resume wallpaper
+    switching, and your new picture becomes the one luiimu puts back. Turning the
+    feature off also ends the pause and keeps your picture.
+  - **Interrupted?** If luiimu is closed or crashes in the middle of a change, it
+    finishes or undoes it at the next start.
   - **Behaviour details:**
     - If only one mode has a picture, the other mode leaves the desktop as it is.
     - The wallpaper changes just after the theme, in the background, so it never slows
