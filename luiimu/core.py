@@ -16,7 +16,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 APP_NAME = "luiimu"
-APP_VERSION = "2.11.0"
+APP_VERSION = "2.12.0"
 
 LIGHT, DARK = "light", "dark"
 # Glass colours: mono plus the rainbow. Each is drawn brighter in light mode, deeper in dark.
@@ -127,6 +127,9 @@ class Settings:
     light_wait_seconds: int = 120        # how long the room must stay dark / bright
     # Tray > Options
     hold_fullscreen: bool = True         # wait while a full-screen app or presentation runs
+    # Wait until I stop typing (Settings): automatic switches wait for a pause in typing.
+    # Off until you turn it on; luiimu then notes only the time of each key press.
+    wait_typing: bool = False
     pause_glass_on_battery: bool = True
     dark_in_battery_saver: bool = False
     glass_color: str = "mono"

@@ -740,15 +740,16 @@ class FlowWidget(GlassWindow):
     DAY_LETTERS = ("m", "t", "w", "t", "f", "s", "s")
     FOLLOW_TOP = 176         # "follow room light": only on PCs with a light sensor
     SENSOR_ROW = ROW + GAP
-    STARTUP_DIVIDER = 184
-    STARTUP_TOP = 200        # startup
-    UPDATE_DIVIDER = 248
-    UPDATE_CAPTION_TOP = 264  # updates
-    UPDATE_LAUNCH_TOP = 284   # update on launch
-    UPDATE_TOP = 324          # what was found, and check for updates / update now
-    DIVIDER_TOP = 372        # save / cancel
-    BUTTON_TOP = 388
-    SETTINGS_HEIGHT = 436
+    TYPING_TOP = 176         # "wait until I stop typing", a label with a note (ROW2)
+    STARTUP_DIVIDER = 228
+    STARTUP_TOP = 244        # startup
+    UPDATE_DIVIDER = 292
+    UPDATE_CAPTION_TOP = 308  # updates
+    UPDATE_LAUNCH_TOP = 328   # update on launch
+    UPDATE_TOP = 368          # what was found, and check for updates / update now
+    DIVIDER_TOP = 416        # save / cancel
+    BUTTON_TOP = 432
+    SETTINGS_HEIGHT = 480
     UPDATE_BUTTON = (154, 150)   # x, width
     # The colour panel (Ctrl+C), on the same scale.
     COLOR_CAPTION_TOP = 16   # glass colour
@@ -786,6 +787,8 @@ class FlowWidget(GlassWindow):
         self.settings_follow_light = False
         self.settings_alt = False                # different times on some days
         self.settings_sun = False                # follow sunrise and sunset
+        self.settings_wait_typing = False
+        self.settings_typing_available = True
         self.settings_sun_adjust = False         # the offsets are shown
         self.settings_place: dict | None = None  # {"id", "label", "lat", "lon"}
         self.place_results: list = []            # the places in the dropdown now
@@ -986,6 +989,7 @@ class FlowWidget(GlassWindow):
                 **({"sun_adjust": self.box(16, base + self.ADJUST_TOP, 288, self.ROW)}
                    if self.settings_sun else {}),
                 "alt_enabled": self.box(16, base + self.ALT_TOP, 288, self.ROW),
+                "wait_typing": self.box(16, base + self.TYPING_TOP, 288, self.ROW2),
                 **({f"day_{i}": self.day_box(i) for i in range(7)} if self.settings_alt else {}),
                 "startup": self.box(16, base + self.STARTUP_TOP, 288, self.ROW),
                 **({"follow_light": self.box(16, base + self.FOLLOW_TOP, 288, self.ROW)}
@@ -1065,6 +1069,9 @@ class FlowWidget(GlassWindow):
             self._save_integrated_settings()
         elif name == "startup":
             self.settings_startup = not self.settings_startup
+            self.update()
+        elif name == "wait_typing":
+            self.settings_wait_typing = not self.settings_wait_typing
             self.update()
         elif name == "sun_enabled":
             self.settings_sun = not self.settings_sun
@@ -1209,6 +1216,8 @@ class FlowWidget(GlassWindow):
         self.settings_alt = values.get("alt_enabled", False)
         self.settings_alt_days = set(values.get("alt_days", [5, 6]))
         self.settings_sun = values.get("sun_enabled", False)
+        self.settings_wait_typing = values.get("wait_typing", False)
+        self.settings_typing_available = values.get("typing_available", True)
         self.settings_sun_adjust = bool(values.get("sun_light_offset_min") or
                                         values.get("sun_dark_offset_min"))
         lat, lon = values.get("sun_lat"), values.get("sun_lon")
@@ -1278,7 +1287,8 @@ class FlowWidget(GlassWindow):
         self.FOLLOW_TOP = top
         if self.settings_sensor:
             top += step
-        shift = top - cls.FOLLOW_TOP
+        self.TYPING_TOP = top
+        shift = top - cls.TYPING_TOP
         for name in ("STARTUP_DIVIDER", "STARTUP_TOP", "UPDATE_DIVIDER", "UPDATE_CAPTION_TOP",
                      "UPDATE_LAUNCH_TOP", "UPDATE_TOP", "DIVIDER_TOP", "BUTTON_TOP",
                      "SETTINGS_HEIGHT"):
@@ -1370,6 +1380,7 @@ class FlowWidget(GlassWindow):
             place = self.settings_place
             if self.settings_sun and place is None:
                 self.settings_error = "choose a place"
+            values["wait_typing"] = self.settings_wait_typing
             values.update({"sun_enabled": self.settings_sun,
                            "sun_light_offset_min": self.light_offset_field.edit.value(),
                            "sun_dark_offset_min": self.dark_offset_field.edit.value()})
@@ -1649,6 +1660,10 @@ class FlowWidget(GlassWindow):
         if self.settings_sensor:
             self._label_row(p, base + self.FOLLOW_TOP, 236, "follow room light")
             self._toggle_row(p, base + self.FOLLOW_TOP, self.ROW, self.settings_follow_light)
+        note = ("waits for a pause in typing; never reads keys"
+                if self.settings_typing_available else "not available on this PC")
+        self._label_row(p, base + self.TYPING_TOP, 236, "wait until i stop typing", note)
+        self._toggle_row(p, base + self.TYPING_TOP, self.ROW2, self.settings_wait_typing)
         self._divider(p, base + self.STARTUP_DIVIDER)
         self._label_row(p, base + self.STARTUP_TOP, 236, "start with windows")
         self._toggle_row(p, base + self.STARTUP_TOP, self.ROW, self.settings_startup)

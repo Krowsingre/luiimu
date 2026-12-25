@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.12.0
+
+- **Wait until I stop typing.** A new Settings row, off until you turn it on. An automatic
+  switch waits until you stop typing for 3 seconds, so the screen doesn't flip mid-sentence.
+  Typing can hold a switch for 2 minutes at most (time spent waiting for a full-screen app
+  doesn't count). The status line says *dark after typing* meanwhile.
+- A click on Light, Auto or Dark, a Settings save and waking from sleep never wait.
+- Privacy: luiimu notes only the time of the last key press. It never asks Windows which
+  key it was and logs nothing about keys. With the setting off, nothing is listened to.
+
 ## 2.11.0
 
 - **Follow sunrise and sunset.** A new row at the top of Settings. When it's on, the two
