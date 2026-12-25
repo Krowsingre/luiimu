@@ -16,7 +16,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 APP_NAME = "luiimu"
-APP_VERSION = "2.12.0"
+APP_VERSION = "2.13.0"
 
 LIGHT, DARK = "light", "dark"
 # Glass colours: mono plus the rainbow. Each is drawn brighter in light mode, deeper in dark.
@@ -133,6 +133,10 @@ class Settings:
     pause_glass_on_battery: bool = True
     dark_in_battery_saver: bool = False
     glass_color: str = "mono"
+    # Per-screen pictures, by device path: {"light": ref, "dark": ref, "label": "screen 2"}.
+    # A screen not listed (or a mode left empty) uses light_wallpaper / dark_wallpaper.
+    monitor_wallpapers: dict = field(default_factory=dict)
+    span_restore: bool = False           # luiimu changed Span to Fill; put Span back after
     # Theme pack (Themes folder): its slug, or "" for none. Applying one equips its
     # wallpapers; the wallpaper setup from before is kept here and put back when the
     # theme is removed.
@@ -234,6 +238,9 @@ _RULES = {
     "glass_color": lambda v: v in GLASS_COLORS,
     "theme": lambda v: isinstance(v, str),
     "theme_saved_wallpapers": _valid_theme_saved,
+    "monitor_wallpapers": lambda v: _str_dict(v) and all(
+        _str_dict(e) and all(k in ("light", "dark", "label") and isinstance(x, str)
+                             for k, x in e.items()) for e in v.values()),
     "widget_x": _optional_int,
     "widget_y": _optional_int,
     "override": lambda v: v is None or _valid_override(v),

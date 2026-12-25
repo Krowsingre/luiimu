@@ -720,3 +720,34 @@ def test_follow_sunrise_and_sunset(app):
     assert (round(v["sun_lat"], 2), round(v["sun_lon"], 2)) == (40.74, -74.17)
     assert (v["sun_light_offset_min"], v["sun_dark_offset_min"]) == (15, -30)
     w.close()
+
+
+def test_screen_chips_edit_each_screens_pictures(app):
+    w = ui.FlowWidget(False, False)
+    w.show()
+    w.set_values(dict(VALUES, light_wallpaper="luiimu:day", dark_wallpaper="luiimu:night",
+                      monitor_wallpapers={"B": {"dark": "luiimu:b-night", "label": "x"}}))
+    w.set_screens([("A", "screen 1")])
+    assert w.screens == []                               # one screen: no chips
+    w.set_screens([("A", "screen 1"), ("B", "screen 2")])
+    w.toggle_colors()
+    w._settings_animation.stop()
+    at_progress(w, 1.0)
+    assert {"screen_0", "screen_1", "screen_2"} <= set(w.areas())
+    card = w.card()
+    for name, rect in w.areas().items():
+        assert card.contains(rect), name
+    w.clicked("screen_2")
+    assert w.settings_wallpapers == {LIGHT: "", DARK: "luiimu:b-night"}
+    w.set_wallpaper(LIGHT, "luiimu:b-day")
+    w.clicked("screen_1")
+    w.set_wallpaper(DARK, "luiimu:a-night")
+    w.clicked("screen_0")
+    assert w.settings_wallpapers == {LIGHT: "luiimu:day", DARK: "luiimu:night"}
+    saved = []
+    w.settings_saved.connect(saved.append)
+    w._save_integrated_settings()
+    mw = saved[-1]["monitor_wallpapers"]
+    assert mw == {"A": {LIGHT: "", DARK: "luiimu:a-night", "label": "screen 1"},
+                  "B": {LIGHT: "luiimu:b-day", DARK: "luiimu:b-night", "label": "screen 2"}}
+    w.close()
