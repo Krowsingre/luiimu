@@ -47,6 +47,31 @@ jobs:
       - name: Build, test and package
         run: python tools/build.py --installer
 
+      - name: Install, update and uninstall for real
+        shell: pwsh
+        run: |
+          $version = python -c "import sys; sys.path.insert(0, 'tools'); import installer; print(installer.app_version())"
+          $setup = "dist\installer\luiimu-setup-$version.exe"
+          $dir = "$env:LOCALAPPDATA\Programs\luiimu"
+          Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
+          if (-not (Test-Path "$dir\luiimu.exe") -or -not (Test-Path "$dir\unins000.exe")) { throw "not installed" }
+          foreach ($f in "Wallpapers","Themes","Music") { if (-not (Test-Path "$dir\$f")) { throw "$f missing" } }
+          Start-Process "$dir\luiimu.exe" -ArgumentList "--self-test","--report","$env:RUNNER_TEMP\installed.json" -Wait
+          $report = Get-Content "$env:RUNNER_TEMP\installed.json" | ConvertFrom-Json
+          if (-not $report.ok) { throw "installed self-test failed" }
+          # Your own files survive an update over the top, and an uninstall.
+          Set-Content "$dir\Wallpapers\mine.jpg" "mine"
+          $readme = "$dir\Music\README.txt"
+          Set-Content $readme "edited"
+          Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
+          if ((Get-Content "$dir\Wallpapers\mine.jpg") -ne "mine") { throw "update lost a wallpaper" }
+          if ((Get-Content $readme) -ne "edited") { throw "update overwrote an edited file" }
+          Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
+          Start-Sleep -Seconds 3
+          if (Test-Path "$dir\luiimu.exe") { throw "uninstall left luiimu.exe" }
+          if (-not (Test-Path "$dir\Wallpapers\mine.jpg")) { throw "uninstall removed your wallpaper" }
+          Write-Host "install, update over the top and uninstall all behaved"
+
       - uses: actions/upload-artifact@v4
         with:
           name: luiimu-installer
