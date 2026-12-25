@@ -467,3 +467,87 @@ class LightSensor:
         except Exception:
             log.warning("Light sensor read failed", exc_info=True)
             return None
+
+
+# ---------------------------------------------------------------- time zone
+
+class _SYSTEMTIME(ctypes.Structure if IS_WINDOWS else object):
+    if IS_WINDOWS:
+        _fields_ = [(n, ctypes.c_uint16) for n in ("wYear", "wMonth", "wDayOfWeek", "wDay",
+                                                   "wHour", "wMinute", "wSecond",
+                                                   "wMilliseconds")]
+
+
+class _DYNAMIC_TIME_ZONE_INFORMATION(ctypes.Structure if IS_WINDOWS else object):
+    if IS_WINDOWS:
+        _fields_ = [("Bias", ctypes.c_long),
+                    ("StandardName", ctypes.c_wchar * 32),
+                    ("StandardDate", _SYSTEMTIME),
+                    ("StandardBias", ctypes.c_long),
+                    ("DaylightName", ctypes.c_wchar * 32),
+                    ("DaylightDate", _SYSTEMTIME),
+                    ("DaylightBias", ctypes.c_long),
+                    ("TimeZoneKeyName", ctypes.c_wchar * 128),
+                    ("DynamicDaylightTimeDisabled", ctypes.c_ubyte)]
+
+
+class WindowsZone:
+    """The PC's time zone, read from Windows on every question.
+
+    Python's own local time comes from the C runtime, which reads the zone once at
+    start, so a zone change would go unnoticed until a restart. This asks Windows:
+    GetDynamicTimeZoneInformation for the zone, SystemTimeToTzSpecificLocalTimeEx for
+    the offset at an instant (documented Win32, both)."""
+
+    def __init__(self):
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        self._get = k.GetDynamicTimeZoneInformation
+        self._get.argtypes = [ctypes.POINTER(_DYNAMIC_TIME_ZONE_INFORMATION)]
+        self._get.restype = ctypes.c_uint32
+        self._to_local = k.SystemTimeToTzSpecificLocalTimeEx
+        self._to_local.argtypes = [ctypes.POINTER(_DYNAMIC_TIME_ZONE_INFORMATION),
+                                   ctypes.POINTER(_SYSTEMTIME), ctypes.POINTER(_SYSTEMTIME)]
+        self._to_local.restype = ctypes.c_bool
+        self._info = None
+        self._info_at = 0.0
+
+    def _zone(self) -> "_DYNAMIC_TIME_ZONE_INFORMATION":
+        # Asked once a second at most: a schedule rebuild makes ~100 offset calls.
+        now = time.monotonic()
+        if self._info is None or now - self._info_at > 1.0:
+            info = _DYNAMIC_TIME_ZONE_INFORMATION()
+            if self._get(ctypes.byref(info)) == 0xFFFFFFFF:
+                raise OSError(ctypes.get_last_error(), "GetDynamicTimeZoneInformation")
+            self._info, self._info_at = info, now
+        return self._info
+
+    def key(self):
+        z = self._zone()
+        return (z.TimeZoneKeyName, z.Bias, z.StandardBias, z.DaylightBias,
+                bool(z.DynamicDaylightTimeDisabled),
+                bytes(z.StandardDate), bytes(z.DaylightDate))
+
+    def offset(self, instant):
+        from datetime import datetime, timezone
+        u = instant.astimezone(timezone.utc)
+        st = _SYSTEMTIME(u.year, u.month, 0, u.day, u.hour, u.minute, u.second, 0)
+        out = _SYSTEMTIME()
+        if not self._to_local(ctypes.byref(self._zone()), ctypes.byref(st), ctypes.byref(out)):
+            raise OSError(ctypes.get_last_error(), "SystemTimeToTzSpecificLocalTimeEx")
+        local = datetime(out.wYear, out.wMonth, out.wDay, out.wHour, out.wMinute, out.wSecond)
+        return local - u.replace(tzinfo=None, microsecond=0)
+
+
+def local_zone():
+    """A zone that follows Windows' own setting, or None (Python's) elsewhere or if
+    Windows refuses."""
+    if not IS_WINDOWS:
+        return None
+    try:
+        zone = WindowsZone()
+        from datetime import datetime, timezone
+        zone.offset(datetime.now(timezone.utc))
+        return zone
+    except (OSError, AttributeError):
+        log.exception("Windows time zone unavailable; using Python's")
+        return None

@@ -121,6 +121,27 @@ def _check_updater():
     return "https ready, release parsed"
 
 
+def _check_schedule():
+    """Wall times become instants correctly, and on Windows the zone luiimu reads from
+    Windows agrees with Python's for a year of instants (both are documented sources)."""
+    from datetime import date, datetime, time, timedelta, timezone
+    from . import schedule, windows
+    ny = schedule.FixedZone("America/New_York")
+    assert schedule.to_instant(ny, date(2026, 3, 8), time(2, 30)) == \
+        datetime(2026, 3, 8, 7, 0, tzinfo=timezone.utc), "gap"
+    assert schedule.to_instant(ny, date(2026, 11, 1), time(1, 30)) == \
+        datetime(2026, 11, 1, 5, 30, tzinfo=timezone.utc), "repeated hour"
+    zone = windows.local_zone()
+    if zone is None:
+        return "zoneinfo rules ok" + ("" if sys.platform != "win32" else "; NO Windows zone")
+    start = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    python = schedule.LocalZone()
+    bad = [t for t in (start + timedelta(hours=h) for h in range(0, 24 * 366, 7))
+           if zone.offset(t) != python.offset(t)]
+    assert not bad, f"Windows and Python disagree at {bad[:3]}"
+    return f"zoneinfo rules ok; Windows zone {zone.key()[0]} matches"
+
+
 CHECKS = (
     ("assets", lambda tmp: _check_assets()),
     ("fonts", lambda tmp: _check_fonts()),
@@ -131,6 +152,7 @@ CHECKS = (
     ("desktop-state-machine", _check_desktop),
     ("theme-result", lambda tmp: _check_theme_result()),
     ("updater", lambda tmp: _check_updater()),
+    ("schedule", lambda tmp: _check_schedule()),
 )
 
 

@@ -5,7 +5,7 @@ import getpass
 import sys
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from PySide6.QtCore import (QEvent, QObject, Qt, QtMsgType, QTimer, QUrl, Signal,
@@ -15,9 +15,10 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon, QMenu
 
 from . import desktop, imaging, themes, updater, wallpapers, windows
+from .schedule import Schedule
 from .core import (APP_VERSION, DARK, GLASS_COLORS, LIGHT, RoomLight, data_dir, decide,
-                   format_clock, load_settings, log, make_override, resource, save_settings,
-                   setup_logging, wallpaper_for)
+                   load_settings, log, make_override, resource, save_settings,
+                   set_schedule, setup_logging, wallpaper_for)
 from .ui import FlowWidget, load_fonts, tray_icon
 
 HEARTBEAT_MS = 2000          # cheap: one registry read and some date maths
@@ -71,6 +72,9 @@ class Luiimu(QObject):
         super().__init__()
         self.app, self.log_dir = app, log_dir
         self.w = services or windows
+        # The schedule reads the time zone from Windows itself, so a zone change is
+        # picked up without a restart.
+        set_schedule(Schedule(getattr(self.w, "local_zone", lambda: None)()))
         self.updates = updates or updater
         self.confirm = confirm or self._ask
         self.s = load_settings()
@@ -83,7 +87,7 @@ class Luiimu(QObject):
         self.warned_for: str | None = None
         self.broadcast_tries = 0
         self.shown: tuple | None = None    # last state drawn, to avoid needless repaints
-        self.last_beat = datetime.now()
+        self.last_beat = datetime.now(timezone.utc)
         self.force_next = False            # a click switches even during full screen
         self.held: str | None = None       # theme waiting for full screen to end
         self.power = self.w.power_status()
@@ -140,7 +144,7 @@ class Luiimu(QObject):
     # ------------------------------------------------------------ the loop
 
     def heartbeat(self):
-        now = datetime.now()
+        now = datetime.now(timezone.utc)
         gap = (now - self.last_beat).total_seconds()
         if gap > 30 or gap < -5:
             log.info("Clock jumped %.0f s (sleep, resume or time change); re-evaluating", gap)
@@ -362,8 +366,8 @@ class Luiimu(QObject):
             theme, why = self._effective(d)
         actual = self.w.current_theme()
         current = {LIGHT: "light", DARK: "dark", "mixed": "mixed"}.get(actual, "unknown")
-        nxt = format_clock(d.next_at).lower().replace(" ", "")
         then = "light" if d.next_theme == LIGHT else "dark"
+        when, when_short = d.next_text, d.next_short
         if self.failed:
             mode = "auto" if d.auto else d.theme
             info = {
@@ -388,16 +392,17 @@ class Luiimu(QObject):
         elif d.auto:
             info = {
                 "selected": "auto",
-                "status": f"auto mode: {then} at {nxt}",
+                "status": f"auto mode: {then} {when}" if when else f"auto mode: {d.theme}",
                 "mini_top": "auto mode",
-                "mini_bottom": f"{then} at {nxt}",
+                "mini_bottom": f"{then} {when_short}" if when else d.theme,
             }
         else:
             info = {
                 "selected": d.theme,
-                "status": f"{d.theme} mode: auto at {nxt}",
+                "status": f"{d.theme} mode: auto {when}" if when else
+                f"{d.theme} mode: until you choose auto",
                 "mini_top": f"{d.theme} mode",
-                "mini_bottom": f"auto at {nxt}",
+                "mini_bottom": f"auto {when_short}" if when else "until you choose auto",
             }
         state = (actual, tuple(sorted(info.items())))
         if state != self.shown:
@@ -415,7 +420,7 @@ class Luiimu(QObject):
         if mode == "auto":
             self.s.override = None
         else:
-            self.s.override = make_override(datetime.now(), self.s, mode)
+            self.s.override = make_override(datetime.now(timezone.utc), self.s, mode)
         self._save()
         self.applied = None      # apply now, even if it matches the last decision
         self.force_next = True   # and even during full screen: you asked for it
@@ -433,7 +438,9 @@ class Luiimu(QObject):
                 "light_wallpaper": s.light_wallpaper, "dark_wallpaper": s.dark_wallpaper,
                 "dim": s.dim_dark_wallpaper,
                 "light_sensor": self.sensor.available, "follow_light": s.follow_light,
-                "update_on_launch": s.update_on_launch}
+                "update_on_launch": s.update_on_launch,
+                "alt_enabled": s.alt_enabled, "alt_days": list(s.alt_days),
+                "alt_light_at": s.alt_light_at, "alt_dark_at": s.alt_dark_at}
 
     def _settings_saved(self, v: dict):
         light_at, dark_at, startup = v["light_at"], v["dark_at"], v["startup"]
@@ -446,6 +453,12 @@ class Luiimu(QObject):
         if taking and not self._may_take_desktop():
             v = dict(v, wallpaper_switch=self.s.wallpaper_switch, dim=self.s.dim_dark_wallpaper)
         self.s.light_at, self.s.dark_at = light_at, dark_at
+        if "alt_enabled" in v:
+            self.s.alt_enabled, self.s.alt_days = v["alt_enabled"], list(v["alt_days"])
+            self.s.alt_light_at, self.s.alt_dark_at = v["alt_light_at"], v["alt_dark_at"]
+            log.info("Different times on some days: %s %s light=%s dark=%s",
+                     self.s.alt_enabled, self.s.alt_days, self.s.alt_light_at,
+                     self.s.alt_dark_at)
         self.s.light_wallpaper, self.s.dark_wallpaper = v["light_wallpaper"], v["dark_wallpaper"]
         self.s.wallpaper_switch = v["wallpaper_switch"]    # the switch below applies it
         self.s.dim_dark_wallpaper = v["dim"]
@@ -456,7 +469,7 @@ class Luiimu(QObject):
             self.s.update_on_launch = v["update_on_launch"]
             log.info("Update on launch = %s", self.s.update_on_launch)
         if self.s.override:
-            self.s.override = make_override(datetime.now(), self.s, self.s.override["theme"])
+            self.s.override = make_override(datetime.now(timezone.utc), self.s, self.s.override["theme"])
         if startup != self.s.start_with_windows:
             try:
                 self.w.set_start_with_windows(startup)
@@ -654,7 +667,7 @@ class Luiimu(QObject):
 
     def _populate_tray_menu(self):
         """Populate actions before showing the platform-sized tray context menu."""
-        d = decide(datetime.now(), self.s)
+        d = decide(datetime.now(timezone.utc), self.s)
         selected = 'auto' if d.auto else d.theme
         self.menu.clear()
         for mode, label in ((LIGHT, 'Light mode'), ('auto', 'Auto mode'), (DARK, 'Dark mode')):
@@ -792,7 +805,7 @@ class Luiimu(QObject):
         self.s.widget_x, self.s.widget_y = self.widget.x(), self.widget.y()
         self.s.widget_collapsed, self.s.widget_pinned = self.widget.collapsed, self.widget.pinned
         self.shown = None    # repaint with the restored layout
-        self._show(decide(datetime.now(), self.s))
+        self._show(decide(datetime.now(timezone.utc), self.s))
         self._save()
 
     def _sync_startup_entry(self):
