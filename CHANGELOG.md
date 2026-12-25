@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.11.0
+
+- **Follow sunrise and sunset.** A new row at the top of Settings. When it's on, the two
+  times are replaced by a place, *today* (for example *light 7:16am · dark 4:31pm*) and
+  *adjust timing*, which moves the light and dark switches up to two hours earlier or
+  later in 5-minute steps. Turning it off brings your fixed times back.
+- Search ~34,000 places by name (accents don't matter), or type coordinates such as
+  *40.7, -74.0*. With an empty search, the largest places in your Windows region come first.
+- Days with different times keep their fixed times; the day after one follows the sun
+  again from midnight.
+- Polar days and nights work: luiimu stays light or dark and the status line names the
+  day the sun comes back. A manual Light or Dark then lasts until that switch.
+- Nothing goes online. Places come from GeoNames (CC BY 4.0) and are built into luiimu.
+
 ## 2.10.0
 
 - **Different times on some days.** Settings has a new row, *different times on some

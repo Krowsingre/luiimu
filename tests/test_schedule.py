@@ -163,3 +163,122 @@ def test_a_time_zone_change_rebuilds_the_transitions(monkeypatch):
     assert decide(now, s).theme == LIGHT
     zone.__init__("Asia/Tokyo")
     assert decide(now, s).theme == DARK
+
+
+# ---------------------------------------------------------------- sunrise and sunset
+
+def sun_settings(lat, lon, **kw):
+    return Settings(sun_enabled=True, sun_lat=lat, sun_lon=lon, **kw)
+
+
+def edges_on(sched, s, day):
+    plan = Plan.from_settings(s)
+    now = to_instant(sched.zone, day, time(12))
+    return [(t.theme, to_wall(sched.zone, t.instant_utc).strftime("%H:%M"))
+            for t in sched.transitions(plan, now) if t.local_date == day and
+            t.source in ("sunrise", "sunset")]
+
+
+def test_new_york_sunrise_and_sunset(zone_ny):
+    s = sun_settings(40.7128, -74.006)
+    assert edges_on(zone_ny, s, date(2026, 6, 21)) == [(LIGHT, "05:25"), (DARK, "20:30")]
+    assert edges_on(zone_ny, s, date(2026, 12, 21)) == [(LIGHT, "07:16"), (DARK, "16:31")]
+    assert decide(local(zone_ny, 2026, 12, 21, 7, 0), s).theme == DARK
+    assert decide(local(zone_ny, 2026, 12, 21, 8, 0), s).theme == LIGHT
+    assert decide(local(zone_ny, 2026, 12, 21, 17, 0), s).theme == DARK
+
+
+def test_offsets_move_each_edge(zone_ny):
+    s = sun_settings(40.7128, -74.006, sun_light_offset_min=30, sun_dark_offset_min=-60)
+    assert edges_on(zone_ny, s, date(2026, 12, 21)) == [(LIGHT, "07:46"), (DARK, "15:31")]
+
+
+def test_a_new_york_pc_following_tokyo(zone_ny):
+    """Events happen at Tokyo's sunrise and sunset, shown in New York time and filed
+    under the New York date they fall on."""
+    s = sun_settings(35.6895, 139.6917)
+    got = edges_on(zone_ny, s, date(2026, 6, 21))
+    # Tokyo: sunrise 04:25 JST (15:25 NY, the day before) and sunset 19:00 JST (06:00 NY)
+    assert got == [(DARK, "06:00"), (LIGHT, "15:25")]
+
+
+def test_offsets_that_empty_a_short_day_keep_it_dark():
+    zone = FixedZone("Europe/Oslo")
+    sched = Schedule(zone)
+    s = sun_settings(69.0, 18.0, sun_light_offset_min=120, sun_dark_offset_min=-120)
+    plan = Plan.from_settings(s)
+    # 20 January near Tromsø: 3 h 15 min of daylight, emptied by the offsets.
+    noon = to_instant(zone, date(2027, 1, 20), time(12))
+    assert sched.theme_at(plan, noon) == DARK
+    ts = sched.transitions(plan, noon)
+    assert all(a.theme != b.theme for a, b in zip(ts, ts[1:]))
+
+
+def test_polar_night_has_no_next_switch_until_the_sun_returns(monkeypatch):
+    zone = FixedZone("Europe/Oslo")
+    sched = Schedule(zone)
+    monkeypatch.setattr(core, "_schedule", sched)
+    s = sun_settings(78.22, 15.65)                        # Longyearbyen
+    d = decide(to_instant(zone, date(2026, 12, 20), time(12)), s)
+    assert d.theme == DARK and d.next_theme == LIGHT
+    assert d.next_at.date() > date(2027, 1, 20)           # the sun comes back in February
+    s.override = make_override(to_instant(zone, date(2026, 12, 20), time(12)), s, LIGHT)
+    assert core.parse_utc(s.override["until_utc"]).year == 2027
+
+
+def test_alternate_days_keep_fixed_times_in_sun_mode(zone_ny):
+    s = sun_settings(40.7128, -74.006, alt_enabled=True, alt_days=[5], alt_light_at="10:00",
+                     alt_dark_at="22:00")
+    sat = date(2026, 12, 26)
+    plan = Plan.from_settings(s)
+    ts = [(t.theme, to_wall(zone_ny.zone, t.instant_utc).strftime("%H:%M"), t.source)
+          for t in zone_ny.transitions(plan, local(zone_ny, 2026, 12, 26, 12))
+          if t.local_date == sat]
+    assert ts == [(LIGHT, "10:00", "alternate"), (DARK, "22:00", "alternate")]
+    # Sunday is solar again and starts from the sun's state at midnight: dark.
+    assert decide(local(zone_ny, 2026, 12, 27, 0, 30), s).theme == DARK
+
+
+def test_the_day_after_an_alternate_day_starts_from_the_sun():
+    """Saturday (alternate) ends light at 23:59; Sunday in sun mode is dark at its
+    midnight, whatever Saturday did (amendment item 15)."""
+    zone = FixedZone("America/New_York")
+    sched = Schedule(zone)
+    s = sun_settings(40.7128, -74.006, alt_enabled=True, alt_days=[5], alt_light_at="23:59",
+                     alt_dark_at="01:00")
+    plan = Plan.from_settings(s)
+    assert sched.theme_at(plan, to_instant(zone, date(2026, 12, 27), time(0, 30))) == DARK
+
+
+def test_the_status_line_and_today_text(zone_ny):
+    s = sun_settings(40.7128, -74.006)
+    now = local(zone_ny, 2026, 12, 21, 12)
+    assert zone_ny.today_text(Plan.from_settings(s), now) == "light 7:16am · dark 4:31pm"
+    assert decide(now, s).next_text == "at 4:31pm"
+
+
+def test_sun_settings_are_validated(tmp_path):
+    import json
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"sun_enabled": True, "sun_lat": 95, "sun_lon": 10}))
+    s = core.load_settings(path)
+    assert s.sun_lat is None and s.sun_enabled is False
+    path.write_text(json.dumps({"sun_enabled": True, "sun_lat": 40, "sun_lon": -74,
+                                "sun_light_offset_min": 7}))
+    s = core.load_settings(path)
+    assert s.sun_enabled and s.sun_lat == 40.0 and s.sun_light_offset_min == 0
+
+
+def test_places_search_is_offline(monkeypatch):
+    import socket
+    from luiimu import places
+
+    def refuse(*a, **k):
+        raise AssertionError("places opened a socket")
+    monkeypatch.setattr(socket, "socket", refuse)
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    assert places.search("zur")[0].label == "Zürich, Switzerland"
+    assert places.search("sao paulo")[0].label == "São Paulo, Brazil"
+    assert places.search("40.5, -74.25")[0].lat == 40.5
+    assert places.search("", country="JP")[0].name == "Tokyo"
+    assert places.search("91, 0") == []

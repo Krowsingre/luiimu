@@ -11,12 +11,12 @@ import math
 import os
 import sys
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, time, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 APP_NAME = "luiimu"
-APP_VERSION = "2.10.0"
+APP_VERSION = "2.11.0"
 
 LIGHT, DARK = "light", "dark"
 # Glass colours: mono plus the rainbow. Each is drawn brighter in light mode, deeper in dark.
@@ -96,6 +96,16 @@ class Settings:
     alt_days: list = field(default_factory=lambda: [5, 6])
     alt_light_at: str = "09:00"
     alt_dark_at: str = "20:00"
+    # Follow sunrise and sunset (main-schedule days). The place is kept by its GeoNames
+    # id and label for display; only the coordinates are used for the maths. Offsets
+    # move each edge, -120..120 minutes in steps of 5.
+    sun_enabled: bool = False
+    sun_place_id: int | None = None
+    sun_place_label: str = ""
+    sun_lat: float | None = None
+    sun_lon: float | None = None
+    sun_light_offset_min: int = 0
+    sun_dark_offset_min: int = 0
     start_with_windows: bool = False
     switch_method: str = "classic"   # see windows.METHODS
     glass_motion: bool = True        # animated glass; also off when Windows animations are off
@@ -206,6 +216,11 @@ _RULES = {
     "alt_days": lambda v: isinstance(v, list) and len(set(v)) == len(v) and
     all(_is_int(d) and 0 <= d <= 6 for d in v),
     "alt_light_at": _is_hhmm,
+    "sun_place_id": _optional_int,
+    "sun_lat": lambda v: v is None or (_is_number(v) and -90 <= v <= 90),
+    "sun_lon": lambda v: v is None or (_is_number(v) and -180 <= v <= 180),
+    "sun_light_offset_min": lambda v: _is_int(v) and -120 <= v <= 120 and v % 5 == 0,
+    "sun_dark_offset_min": lambda v: _is_int(v) and -120 <= v <= 120 and v % 5 == 0,
     "alt_dark_at": _is_hhmm,
     "switch_method": lambda v: v in ("classic", "atomic", "system-first"),
     "dim_dark_wallpaper": lambda v: _is_int(v) and 0 <= v <= 100,
@@ -273,7 +288,8 @@ def load_settings(path: Path | None = None) -> Settings:
         if key not in raw:
             continue
         value = raw[key]
-        if isinstance(default, float) and _is_number(value):
+        if (isinstance(default, float) or key in ("sun_lat", "sun_lon")) and \
+                _is_number(value):
             value = float(value)
         if _valid(key, value, default):
             setattr(s, key, value)
@@ -290,6 +306,8 @@ def load_settings(path: Path | None = None) -> Settings:
         s.alt_light_at, s.alt_dark_at = "09:00", "20:00"
     if not s.alt_days:
         s.alt_enabled = False
+    if s.sun_lat is None or s.sun_lon is None:
+        s.sun_enabled = False                  # no place: nothing to follow
     return s
 
 
@@ -425,8 +443,12 @@ def make_override(now: datetime, s: Settings, theme: str) -> dict:
     from .schedule import Plan
     now = as_utc(now)
     nxt = schedule().next_transition(Plan.from_settings(s), now)
-    until = nxt.instant_utc if nxt is not None else now + timedelta(days=1)
-    return {"theme": theme, "until_utc": utc_text(until)}
+    if nxt is None:                            # polar day or night: until you choose auto
+        return {"theme": theme, "until_utc": FOREVER}
+    return {"theme": theme, "until_utc": utc_text(nxt.instant_utc)}
+
+
+FOREVER = "2999-01-01T00:00:00Z"
 
 
 def wallpaper_for(s: Settings, theme: str) -> tuple[str, str | int | None]:

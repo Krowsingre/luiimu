@@ -103,6 +103,8 @@ class Luiimu(QObject):
 
         self.widget = FlowWidget(self.s.widget_collapsed, self.s.widget_pinned)
         self.widget.set_glass_color(self.s.glass_color)
+        self.widget.sun_preview = self._sun_preview
+        self.widget.region_code = getattr(self.w, "region_code", lambda: "")()
         self.widget.set_values(self._widget_values())
         self._load_themes()
         self._update_motion()
@@ -440,7 +442,24 @@ class Luiimu(QObject):
                 "light_sensor": self.sensor.available, "follow_light": s.follow_light,
                 "update_on_launch": s.update_on_launch,
                 "alt_enabled": s.alt_enabled, "alt_days": list(s.alt_days),
-                "alt_light_at": s.alt_light_at, "alt_dark_at": s.alt_dark_at}
+                "alt_light_at": s.alt_light_at, "alt_dark_at": s.alt_dark_at,
+                "sun_enabled": s.sun_enabled, "sun_place_id": s.sun_place_id,
+                "sun_place_label": s.sun_place_label, "sun_lat": s.sun_lat,
+                "sun_lon": s.sun_lon, "sun_light_offset_min": s.sun_light_offset_min,
+                "sun_dark_offset_min": s.sun_dark_offset_min}
+
+    def _sun_preview(self, lat: float, lon: float, light_offset: int, dark_offset: int) -> str:
+        """Today's adjusted times for the Settings panel, before anything is saved."""
+        from dataclasses import replace
+        from .core import schedule
+        from .schedule import Plan
+        s = replace(self.s, sun_enabled=True, sun_lat=lat, sun_lon=lon, alt_enabled=False,
+                    sun_light_offset_min=light_offset, sun_dark_offset_min=dark_offset)
+        try:
+            return schedule().today_text(Plan.from_settings(s), datetime.now(timezone.utc))
+        except (ValueError, OverflowError):
+            log.exception("Sun preview failed")
+            return ""
 
     def _settings_saved(self, v: dict):
         light_at, dark_at, startup = v["light_at"], v["dark_at"], v["startup"]
@@ -453,6 +472,15 @@ class Luiimu(QObject):
         if taking and not self._may_take_desktop():
             v = dict(v, wallpaper_switch=self.s.wallpaper_switch, dim=self.s.dim_dark_wallpaper)
         self.s.light_at, self.s.dark_at = light_at, dark_at
+        if "sun_enabled" in v:
+            for key in ("sun_place_id", "sun_place_label", "sun_lat", "sun_lon",
+                        "sun_light_offset_min", "sun_dark_offset_min"):
+                if key in v:
+                    setattr(self.s, key, v[key])
+            self.s.sun_enabled = v["sun_enabled"] and self.s.sun_lat is not None
+            log.info("Sunrise and sunset: %s at %s (%s, %s) offsets %+d/%+d min",
+                     self.s.sun_enabled, self.s.sun_place_label or "-", self.s.sun_lat,
+                     self.s.sun_lon, self.s.sun_light_offset_min, self.s.sun_dark_offset_min)
         if "alt_enabled" in v:
             self.s.alt_enabled, self.s.alt_days = v["alt_enabled"], list(v["alt_days"])
             self.s.alt_light_at, self.s.alt_dark_at = v["alt_light_at"], v["alt_dark_at"]

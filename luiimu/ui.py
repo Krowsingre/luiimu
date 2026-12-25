@@ -13,12 +13,14 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import (QEasingCurve, QObject, QPoint, QPointF, QRectF, QSize,
-                            QStandardPaths, Qt, QTime, QTimer, QVariantAnimation, Signal)
+                            QStandardPaths, QStringListModel, Qt, QTime, QTimer,
+                            QVariantAnimation, Signal)
 from PySide6.QtGui import (QColor, QFont, QFontDatabase, QFontMetricsF, QGuiApplication, QIcon,
                            QImage, QImageReader,
                            QLinearGradient, QPainter, QPainterPath, QPalette, QPen, QPixmap,
                            QRadialGradient)
-from PySide6.QtWidgets import (QApplication, QFileDialog, QLineEdit, QMenu, QSpinBox, QTimeEdit,
+from PySide6.QtWidgets import (QApplication, QCompleter, QFileDialog, QLineEdit, QMenu, QSpinBox,
+                               QTimeEdit,
                                QWidget)
 
 from . import wallpapers
@@ -722,26 +724,31 @@ class FlowWidget(GlassWindow):
     ICON_OVERRIDES = {"collapse": (22, 0.95)}
     ROW = 32                 # one-line rows: a field, a toggle
     ROW2 = 36                # two-line rows: a label with a note under it
-    FIELD_TOPS = (16, 56)    # schedule: light / dark time fields
+    # The schedule section. Its rows depend on what is switched on, so _layout works
+    # out the tops; these are the tops with sun mode, the weekday rows and the sensor
+    # row all off.
+    SUN_TOP = 16             # "follow sunrise and sunset"
+    FIELD_TOPS = (56, 96)    # sun mode off: light / dark time fields
     FIELD_HEIGHT = 32
-    ALT_TOP = 96             # "different times on some days"
+    # Sun mode on, in place of the time fields: place, today's times, "adjust timing",
+    # and (opened) the two offsets.
+    PLACE_TOP, TODAY_TOP, ADJUST_TOP, OFFSET_TOPS = 56, 96, 136, (176, 216)
+    ALT_TOP = 136            # "different times on some days"
     # With it on: the day chips, then that schedule's light and dark time fields.
-    DAYS_TOP, ALT_FIELD_TOPS = 136, (176, 216)
+    DAYS_TOP, ALT_FIELD_TOPS = 176, (216, 256)
     ALT_ROWS = 3 * (ROW + GAP)
     DAY_LETTERS = ("m", "t", "w", "t", "f", "s", "s")
-    FOLLOW_TOP = 136         # "follow room light": only on PCs with a light sensor
-    # The rows below move down by SENSOR_ROW when that row is shown, and by ALT_ROWS
-    # while the weekday rows are open (see _layout).
+    FOLLOW_TOP = 176         # "follow room light": only on PCs with a light sensor
     SENSOR_ROW = ROW + GAP
-    STARTUP_DIVIDER = 144
-    STARTUP_TOP = 160        # startup
-    UPDATE_DIVIDER = 208
-    UPDATE_CAPTION_TOP = 224  # updates
-    UPDATE_LAUNCH_TOP = 244   # update on launch
-    UPDATE_TOP = 284          # what was found, and check for updates / update now
-    DIVIDER_TOP = 332        # save / cancel
-    BUTTON_TOP = 348
-    SETTINGS_HEIGHT = 396
+    STARTUP_DIVIDER = 184
+    STARTUP_TOP = 200        # startup
+    UPDATE_DIVIDER = 248
+    UPDATE_CAPTION_TOP = 264  # updates
+    UPDATE_LAUNCH_TOP = 284   # update on launch
+    UPDATE_TOP = 324          # what was found, and check for updates / update now
+    DIVIDER_TOP = 372        # save / cancel
+    BUTTON_TOP = 388
+    SETTINGS_HEIGHT = 436
     UPDATE_BUTTON = (154, 150)   # x, width
     # The colour panel (Ctrl+C), on the same scale.
     COLOR_CAPTION_TOP = 16   # glass colour
@@ -778,6 +785,13 @@ class FlowWidget(GlassWindow):
         self.settings_sensor = False
         self.settings_follow_light = False
         self.settings_alt = False                # different times on some days
+        self.settings_sun = False                # follow sunrise and sunset
+        self.settings_sun_adjust = False         # the offsets are shown
+        self.settings_place: dict | None = None  # {"id", "label", "lat", "lon"}
+        self.place_results: list = []            # the places in the dropdown now
+        # Set by the app: (lat, lon, light offset, dark offset) -> "light 7:18am · ..."
+        self.sun_preview = lambda lat, lon, lo, do: ""
+        self.region_code = ""                    # the Windows region, for first suggestions
         self.settings_alt_days: set[int] = {5, 6}
         self.settings_update_on_launch = True
         # Updates, as the app reports them: idle, checking, available, downloading,
@@ -811,6 +825,20 @@ class FlowWidget(GlassWindow):
         self.dark_field = TimeField(self, "19:00", lambda: self.pal)
         self.alt_light_field = TimeField(self, "09:00", lambda: self.pal)
         self.alt_dark_field = TimeField(self, "20:00", lambda: self.pal)
+        self.light_offset_field = OffsetField(self, lambda: self.pal)
+        self.dark_offset_field = OffsetField(self, lambda: self.pal)
+        for field in (self.light_offset_field, self.dark_offset_field):
+            field.edit.valueChanged.connect(lambda *_: self.update())
+        self.place_field = SearchField(self, lambda: self.pal)
+        self.place_field.edit.setPlaceholderText("search for a place")
+        self._place_model = QStringListModel(self)
+        self._completer = QCompleter(self._place_model, self)
+        self._completer.setCompletionMode(QCompleter.CompletionMode.UnfilteredPopupCompletion)
+        self._completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self._completer.setMaxVisibleItems(8)
+        self.place_field.edit.setCompleter(self._completer)
+        self.place_field.edit.textEdited.connect(self._place_typed)
+        self._completer.activated[str].connect(self._place_chosen)
         self.dim_field = PercentField(self, lambda: self.pal)
         for field in (self.light_field, self.dark_field, self.alt_light_field,
                       self.alt_dark_field):
@@ -954,6 +982,9 @@ class FlowWidget(GlassWindow):
         elif self.settings_progress > .9:
             base = self.EXPANDED[1]
             areas.update({
+                "sun_enabled": self.box(16, base + self.SUN_TOP, 288, self.ROW),
+                **({"sun_adjust": self.box(16, base + self.ADJUST_TOP, 288, self.ROW)}
+                   if self.settings_sun else {}),
                 "alt_enabled": self.box(16, base + self.ALT_TOP, 288, self.ROW),
                 **({f"day_{i}": self.day_box(i) for i in range(7)} if self.settings_alt else {}),
                 "startup": self.box(16, base + self.STARTUP_TOP, 288, self.ROW),
@@ -1035,6 +1066,13 @@ class FlowWidget(GlassWindow):
         elif name == "startup":
             self.settings_startup = not self.settings_startup
             self.update()
+        elif name == "sun_enabled":
+            self.settings_sun = not self.settings_sun
+            self._clear_settings_error()
+            self._relayout_open_panel()
+        elif name == "sun_adjust":
+            self.settings_sun_adjust = not self.settings_sun_adjust
+            self._relayout_open_panel()
         elif name == "alt_enabled":
             self.settings_alt = not self.settings_alt
             self._clear_settings_error()
@@ -1170,6 +1208,17 @@ class FlowWidget(GlassWindow):
         self.settings_update_on_launch = values.get("update_on_launch", True)
         self.settings_alt = values.get("alt_enabled", False)
         self.settings_alt_days = set(values.get("alt_days", [5, 6]))
+        self.settings_sun = values.get("sun_enabled", False)
+        self.settings_sun_adjust = bool(values.get("sun_light_offset_min") or
+                                        values.get("sun_dark_offset_min"))
+        lat, lon = values.get("sun_lat"), values.get("sun_lon")
+        self.settings_place = None if lat is None or lon is None else {
+            "id": values.get("sun_place_id"), "label": values.get("sun_place_label", ""),
+            "lat": lat, "lon": lon}
+        self.place_field.edit.setText(self.settings_place["label"] if self.settings_place
+                                      else "")
+        self.light_offset_field.edit.setValue(values.get("sun_light_offset_min", 0))
+        self.dark_offset_field.edit.setValue(values.get("sun_dark_offset_min", 0))
         self._layout()
         self.settings_error = ""
         self.light_field.edit.setTime(QTime.fromString(values["light_at"], "HH:mm"))
@@ -1208,11 +1257,28 @@ class FlowWidget(GlassWindow):
             self.layout_changed.emit()
 
     def _layout(self):
-        """Panel rows, shifted down by the weekday rows and the room-light row."""
-        alt = self.ALT_ROWS if self.settings_alt else 0
-        shift = alt + (self.SENSOR_ROW if self.settings_sensor else 0)
-        cls = type(self)
-        self.FOLLOW_TOP = cls.FOLLOW_TOP + alt
+        """Work out the schedule section's rows from what is switched on, then move
+        everything below it by the same amount."""
+        cls, step = type(self), self.ROW + self.GAP
+        top = cls.SUN_TOP + step
+        if self.settings_sun:
+            self.PLACE_TOP, self.TODAY_TOP, self.ADJUST_TOP = top, top + step, top + 2 * step
+            top += 3 * step
+            if self.settings_sun_adjust:
+                self.OFFSET_TOPS = (top, top + step)
+                top += 2 * step
+        else:
+            self.FIELD_TOPS = (top, top + step)
+            top += 2 * step
+        self.ALT_TOP = top
+        top += step
+        if self.settings_alt:
+            self.DAYS_TOP, self.ALT_FIELD_TOPS = top, (top + step, top + 2 * step)
+            top += 3 * step
+        self.FOLLOW_TOP = top
+        if self.settings_sensor:
+            top += step
+        shift = top - cls.FOLLOW_TOP
         for name in ("STARTUP_DIVIDER", "STARTUP_TOP", "UPDATE_DIVIDER", "UPDATE_CAPTION_TOP",
                      "UPDATE_LAUNCH_TOP", "UPDATE_TOP", "DIVIDER_TOP", "BUTTON_TOP",
                      "SETTINGS_HEIGHT"):
@@ -1224,13 +1290,29 @@ class FlowWidget(GlassWindow):
         self._animate_settings(self.settings_progress)
 
     def _field_list(self):
-        return (self.light_field, self.dark_field, self.alt_light_field, self.alt_dark_field,
+        return (self.light_field, self.dark_field, self.place_field, self.light_offset_field,
+                self.dark_offset_field, self.alt_light_field, self.alt_dark_field,
                 self.dim_field)
+
+    def _field_shown(self, field) -> bool:
+        """Whether the open panel's current rows include this field."""
+        if field in (self.light_field, self.dark_field):
+            return not self.settings_sun
+        if field is self.place_field:
+            return self.settings_sun
+        if field in (self.light_offset_field, self.dark_offset_field):
+            return self.settings_sun and self.settings_sun_adjust
+        if field in (self.alt_light_field, self.alt_dark_field):
+            return self.settings_alt
+        return True
 
     def _field_boxes(self):
         """(field, x, top within the panel, width) for each input field."""
         return ((self.light_field, 186, self.FIELD_TOPS[0], 118),
                 (self.dark_field, 186, self.FIELD_TOPS[1], 118),
+                (self.place_field, 16, self.PLACE_TOP, 288),
+                (self.light_offset_field, 186, self.OFFSET_TOPS[0], 118),
+                (self.dark_offset_field, 186, self.OFFSET_TOPS[1], 118),
                 (self.alt_light_field, 186, self.ALT_FIELD_TOPS[0], 118),
                 (self.alt_dark_field, 186, self.ALT_FIELD_TOPS[1], 118),
                 (self.dim_field, 214, self.DIM_TOP + (self.ROW2 - self.FIELD_HEIGHT) / 2, 90))
@@ -1262,9 +1344,7 @@ class FlowWidget(GlassWindow):
         # once the panel has opened past its bottom edge.
         revealed = self.panel_height() * self.settings_progress
         for field, _x, top, _w in self._field_boxes():
-            shown = self.settings_alt or field not in (self.alt_light_field,
-                                                       self.alt_dark_field)
-            field.setVisible(shown and self.panel == self._field_panel(field) and
+            field.setVisible(self._field_shown(field) and self.panel == self._field_panel(field) and
                              revealed >= top + self.FIELD_HEIGHT)
         self.update()
 
@@ -1280,12 +1360,22 @@ class FlowWidget(GlassWindow):
             dark = self.dark_field.time().toString("HH:mm")
             alt_light = self.alt_light_field.time().toString("HH:mm")
             alt_dark = self.alt_dark_field.time().toString("HH:mm")
-            if light == dark or (self.settings_alt and alt_light == alt_dark):
+            if (light == dark and not self.settings_sun) or \
+                    (self.settings_alt and alt_light == alt_dark):
                 self.settings_error = "times must differ"
             # No day ticked: there is nothing to be different on, so it turns itself off.
             alt_on = self.settings_alt and bool(self.settings_alt_days)
             values.update({"alt_enabled": alt_on, "alt_days": sorted(self.settings_alt_days),
                            "alt_light_at": alt_light, "alt_dark_at": alt_dark})
+            place = self.settings_place
+            if self.settings_sun and place is None:
+                self.settings_error = "choose a place"
+            values.update({"sun_enabled": self.settings_sun,
+                           "sun_light_offset_min": self.light_offset_field.edit.value(),
+                           "sun_dark_offset_min": self.dark_offset_field.edit.value()})
+            if place is not None:
+                values.update({"sun_place_id": place["id"], "sun_place_label": place["label"],
+                               "sun_lat": place["lat"], "sun_lon": place["lon"]})
             values.update({"light_at": light, "dark_at": dark, "startup": self.settings_startup,
                            "follow_light": self.settings_follow_light,
                            "update_on_launch": self.settings_update_on_launch})
@@ -1302,6 +1392,31 @@ class FlowWidget(GlassWindow):
         self.values = dict(values)
         self.settings_saved.emit(values)
         self.close_settings()
+
+    def sun_today_text(self) -> str:
+        place = self.settings_place
+        if place is None:
+            return "choose a place"
+        return self.sun_preview(place["lat"], place["lon"],
+                                self.light_offset_field.edit.value(),
+                                self.dark_offset_field.edit.value())
+
+    def _place_typed(self, text: str):
+        from . import places
+        self.place_results = places.search(text, 8, self.region_code)
+        self._place_model.setStringList([p.label for p in self.place_results])
+        if self.place_results:
+            self._completer.complete()
+
+    def _place_chosen(self, label: str):
+        place = next((p for p in self.place_results if p.label == label), None)
+        if place is None:
+            return
+        self.settings_place = {"id": place.id, "label": place.label,
+                               "lat": place.lat, "lon": place.lon}
+        self.place_field.edit.setText(place.label)
+        self._clear_settings_error()
+        self.update()
 
     def _choose_wallpaper(self, theme: str):
         """Open the picker beside the widget: built-in pictures, yours, or browse."""
@@ -1505,8 +1620,22 @@ class FlowWidget(GlassWindow):
         base = self.EXPANDED[1]
         left = Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft
         self._divider(p, base)
-        self._label_row(p, base + self.FIELD_TOPS[0], 164, "light mode time")
-        self._label_row(p, base + self.FIELD_TOPS[1], 164, "dark mode time")
+        self._label_row(p, base + self.SUN_TOP, 236, "follow sunrise and sunset")
+        self._toggle_row(p, base + self.SUN_TOP, self.ROW, self.settings_sun)
+        if self.settings_sun:
+            self._label_row(p, base + self.TODAY_TOP, 64, "today")
+            self.text(p, self.box(80, base + self.TODAY_TOP, 224, self.ROW),
+                      self.sun_today_text(), font(12.5), pal.text,
+                      Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight)
+            self._label_row(p, base + self.ADJUST_TOP, 236, "adjust timing")
+            draw_icon(p, "chevron-down" if self.settings_sun_adjust else "chevron-right",
+                      self.at(292, base + self.ADJUST_TOP + self.ROW / 2), u(14), pal.text, 0.9)
+            if self.settings_sun_adjust:
+                self._label_row(p, base + self.OFFSET_TOPS[0], 164, "light after sunrise")
+                self._label_row(p, base + self.OFFSET_TOPS[1], 164, "dark after sunset")
+        else:
+            self._label_row(p, base + self.FIELD_TOPS[0], 164, "light mode time")
+            self._label_row(p, base + self.FIELD_TOPS[1], 164, "dark mode time")
         self._label_row(p, base + self.ALT_TOP, 236, "different times on some days")
         self._toggle_row(p, base + self.ALT_TOP, self.ROW, self.settings_alt)
         if self.settings_alt:
@@ -1787,6 +1916,39 @@ class PercentField(StepField):
         edit.setSuffix("%")
         edit.setSpecialValueText("off")
         super().__init__(parent, edit, pal_getter)
+
+
+class OffsetField(StepField):
+    """Minutes from -120 to +120 in steps of 5: '+15 min', 'on time'."""
+
+    def __init__(self, parent, pal_getter):
+        edit = SignedSpinBox()
+        edit.setRange(-120, 120)
+        edit.setSingleStep(5)
+        edit.setValue(0)
+        super().__init__(parent, edit, pal_getter)
+
+
+class SignedSpinBox(QSpinBox):
+    def textFromValue(self, v: int) -> str:
+        return "on time" if v == 0 else f"{v:+d} min"
+
+    def valueFromText(self, text: str) -> int:
+        if text.strip() == "on time":
+            return 0
+        digits = text.replace("min", "").replace(" ", "")
+        try:
+            return int(digits)
+        except ValueError:
+            return self.value()
+
+    def validate(self, text, pos):
+        from PySide6.QtGui import QValidator
+        t = text.replace("min", "").replace(" ", "")
+        if text.strip() in ("on time", "") or t in ("+", "-") or t.lstrip("+-").isdigit():
+            return QValidator.State.Intermediate if t in ("", "+", "-") else \
+                QValidator.State.Acceptable, text, pos
+        return QValidator.State.Invalid, text, pos
 
 
 # ---------------------------------------------------------------- wallpaper picker
