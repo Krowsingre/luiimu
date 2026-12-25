@@ -16,7 +16,8 @@ pytestmark = pytest.mark.qt
 
 VALUES = {"light_at": "07:00", "dark_at": "19:00", "startup": False, "wallpaper_switch": False,
           "light_wallpaper": "", "dark_wallpaper": "", "dim": 0, "follow_light": False,
-          "update_on_launch": True}
+          "update_on_launch": True, "alt_enabled": False, "alt_days": [5, 6],
+          "alt_light_at": "09:00", "alt_dark_at": "20:00"}
 
 
 @pytest.fixture(scope="module")
@@ -345,10 +346,13 @@ def test_settings_rows_follow_one_spacing_scale(app):
             assert nxt - (top + h) == w.GAP
         assert next_divider - (rows[-1][0] + rows[-1][1]) == w.INSET
 
-    for sensor in (False, True):
-        w.settings_sensor = sensor
+    for sensor, alt in ((False, False), (True, False), (False, True), (True, True)):
+        w.settings_sensor, w.settings_alt = sensor, alt
         w._layout()
-        schedule = [(w.FIELD_TOPS[0], w.ROW), (w.FIELD_TOPS[1], w.ROW)]
+        schedule = [(w.FIELD_TOPS[0], w.ROW), (w.FIELD_TOPS[1], w.ROW), (w.ALT_TOP, w.ROW)]
+        if alt:
+            schedule += [(w.DAYS_TOP, w.ROW), (w.ALT_FIELD_TOPS[0], w.ROW),
+                         (w.ALT_FIELD_TOPS[1], w.ROW)]
         if sensor:
             schedule.append((w.FOLLOW_TOP, w.ROW))
         section(0, schedule, w.STARTUP_DIVIDER)
@@ -624,3 +628,50 @@ def test_update_on_launch_toggle_saves_with_settings(widget):
     widget.clicked("update_on_launch")
     widget._save_integrated_settings()
     assert saved[-1]["update_on_launch"] is False
+
+
+def test_different_times_on_some_days(app):
+    w = ui.FlowWidget(False, False)
+    w.show()
+    w.begin_settings(dict(VALUES))
+    w._settings_animation.stop()
+    at_progress(w, 1.0)
+    closed_height = w.card().height()
+    assert "day_0" not in w.areas() and not w.alt_light_field.isVisible()
+    w.clicked("alt_enabled")
+    assert w.card().height() == closed_height + ui.u(w.ALT_ROWS)
+    assert w.alt_light_field.isVisible() and w.alt_dark_field.isVisible()
+    card = w.card()
+    for name, rect in w.areas().items():
+        assert card.contains(rect), name
+    boxes = [w.day_box(i) for i in range(7)]
+    assert all(a.right() < b.left() for a, b in zip(boxes, boxes[1:]))
+    w.clicked("day_0")                                  # Monday on; Saturday, Sunday already
+    w.clicked("day_6")                                  # Sunday off
+    saved = []
+    w.settings_saved.connect(saved.append)
+    w.alt_light_field.edit.setTime(ui.QTime(10, 0))
+    w.alt_dark_field.edit.setTime(ui.QTime(22, 30))
+    w._save_integrated_settings()
+    v = saved[-1]
+    assert (v["alt_enabled"], v["alt_days"], v["alt_light_at"], v["alt_dark_at"]) == \
+        (True, [0, 5], "10:00", "22:30")
+    w.close()
+
+
+def test_weekday_times_must_differ_and_need_a_day(app):
+    w = ui.FlowWidget(False, False)
+    w.show()
+    w.begin_settings(dict(VALUES, alt_enabled=True, alt_days=[5]))
+    w._settings_animation.stop()
+    at_progress(w, 1.0)
+    saved = []
+    w.settings_saved.connect(saved.append)
+    w.alt_dark_field.edit.setTime(w.alt_light_field.time())
+    w._save_integrated_settings()
+    assert not saved and w.settings_error == "times must differ"
+    w.alt_dark_field.edit.setTime(ui.QTime(21, 0))
+    w.clicked("day_5")                                  # no day left
+    w._save_integrated_settings()
+    assert saved[-1]["alt_enabled"] is False
+    w.close()

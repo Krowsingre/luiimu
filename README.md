@@ -1,4 +1,4 @@
-# luiimu 2.9.0
+# luiimu 2.10.0
 
 Automatic light/dark transitions for Windows 11, with a frosted-glass widget, a tray icon
 settings built into the widget, and optional light and dark wallpapers.
@@ -51,7 +51,8 @@ Python + PySide6 + PyInstaller. The code is split by job:
 
 | File | Job |
 | --- | --- |
-| `luiimu/core.py` | Settings, schedule and logging. Pure Python, unit tested. |
+| `luiimu/core.py` | Settings, the decision (what the theme should be now) and logging. Pure Python, unit tested. |
+| `luiimu/schedule.py` | The schedule as transitions at UTC instants: weekday schedules, clock changes, the status text. |
 | `luiimu/windows.py` | The only code that touches Windows: the theme switch, wallpaper, start with Windows, the animation setting. |
 | `luiimu/ui.py` | The widget, its built-in Settings panel and the painted glass. |
 | `luiimu/themes.py` | Theme packs from the Themes folder (theme.json). No Qt. |
@@ -101,7 +102,11 @@ Command line:
 ## How it behaves
 
 - **Schedule.** Light at 7:00 AM and dark at 7:00 PM by default. Either time can come
-  first in the day.
+  first in the day. *Different times on some days* gives the days you tick (Saturday and
+  Sunday to start with) their own times.
+- **Clock changes.** Each time is turned into a moment in UTC once, so the hour that
+  repeats when the clocks go back can't undo a switch, and a time inside the skipped hour
+  happens when that hour ends.
 - **Light / Auto / Dark.** Light or Dark holds until the next scheduled transition, then
   Auto resumes by itself. The hold is saved, so it survives a restart.
 - **One decision, checked every 2 seconds.** luiimu works out what the theme should be
@@ -253,6 +258,10 @@ cache.
 These cannot be tested from outside Windows:
 
 - [ ] A full day: the 7 PM and 7 AM transitions happen on their own.
+- [ ] Different times on some days: tick today, set times a minute or two ahead, save:
+      the switch happens at the new time, and the status names tomorrow when it should.
+- [ ] Change the Windows time zone while luiimu runs: the status line follows within a
+      few seconds.
 - [ ] Sleep across a transition, then wake: the theme corrects within a few seconds.
 - [ ] Choose Dark during the day and restart luiimu: it is still held until 7 PM.
 - [ ] Change the times in Settings, save, and restart: the new times are kept.

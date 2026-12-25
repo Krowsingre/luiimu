@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.10.0
+
+- **Different times on some days.** Settings has a new row, *different times on some
+  days*. Turn it on, tick the days (Saturday and Sunday to start with) and give those days
+  their own light and dark times. The status line names the day when the next switch
+  isn't today: *light tomorrow at 9:00am*, *light monday at 7:00am*.
+- **Clock changes can't undo a switch.** The schedule is now worked out as moments in UTC.
+  In the hour that repeats when the clocks go back, a switch that already happened stays
+  done (2.9.0 could switch back for that hour). A time inside the hour that's skipped when
+  the clocks go forward happens when the skipped hour ends.
+- luiimu asks Windows for the time zone directly, so changing it takes effect without a
+  restart.
+- A manual Light or Dark lasts until the next switch on that day's schedule.
+
 ## 2.9.0
 
 - **luiimu has an installer.** `luiimu-setup-2.9.0.exe` installs it for your account

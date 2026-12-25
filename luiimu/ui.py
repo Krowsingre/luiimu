@@ -724,18 +724,24 @@ class FlowWidget(GlassWindow):
     ROW2 = 36                # two-line rows: a label with a note under it
     FIELD_TOPS = (16, 56)    # schedule: light / dark time fields
     FIELD_HEIGHT = 32
-    FOLLOW_TOP = 96          # "follow room light": only on PCs with a light sensor
-    # The rows below move down by SENSOR_ROW when that row is shown (see _layout).
+    ALT_TOP = 96             # "different times on some days"
+    # With it on: the day chips, then that schedule's light and dark time fields.
+    DAYS_TOP, ALT_FIELD_TOPS = 136, (176, 216)
+    ALT_ROWS = 3 * (ROW + GAP)
+    DAY_LETTERS = ("m", "t", "w", "t", "f", "s", "s")
+    FOLLOW_TOP = 136         # "follow room light": only on PCs with a light sensor
+    # The rows below move down by SENSOR_ROW when that row is shown, and by ALT_ROWS
+    # while the weekday rows are open (see _layout).
     SENSOR_ROW = ROW + GAP
-    STARTUP_DIVIDER = 104
-    STARTUP_TOP = 120        # startup
-    UPDATE_DIVIDER = 168
-    UPDATE_CAPTION_TOP = 184  # updates
-    UPDATE_LAUNCH_TOP = 204   # update on launch
-    UPDATE_TOP = 244          # what was found, and check for updates / update now
-    DIVIDER_TOP = 292        # save / cancel
-    BUTTON_TOP = 308
-    SETTINGS_HEIGHT = 356
+    STARTUP_DIVIDER = 144
+    STARTUP_TOP = 160        # startup
+    UPDATE_DIVIDER = 208
+    UPDATE_CAPTION_TOP = 224  # updates
+    UPDATE_LAUNCH_TOP = 244   # update on launch
+    UPDATE_TOP = 284          # what was found, and check for updates / update now
+    DIVIDER_TOP = 332        # save / cancel
+    BUTTON_TOP = 348
+    SETTINGS_HEIGHT = 396
     UPDATE_BUTTON = (154, 150)   # x, width
     # The colour panel (Ctrl+C), on the same scale.
     COLOR_CAPTION_TOP = 16   # glass colour
@@ -771,6 +777,8 @@ class FlowWidget(GlassWindow):
         self.settings_wallpaper_switch = False
         self.settings_sensor = False
         self.settings_follow_light = False
+        self.settings_alt = False                # different times on some days
+        self.settings_alt_days: set[int] = {5, 6}
         self.settings_update_on_launch = True
         # Updates, as the app reports them: idle, checking, available, downloading,
         # installing, current (up to date) or failed.
@@ -786,7 +794,9 @@ class FlowWidget(GlassWindow):
         # part and saves the rest unchanged.
         self.values = {"light_at": "07:00", "dark_at": "19:00", "startup": False,
                        "wallpaper_switch": False, "light_wallpaper": "", "dark_wallpaper": "",
-                       "dim": 0, "follow_light": False, "update_on_launch": True}
+                       "dim": 0, "follow_light": False, "update_on_launch": True,
+                       "alt_enabled": False, "alt_days": [5, 6], "alt_light_at": "09:00",
+                       "alt_dark_at": "20:00"}
         self.picture_folders: list[Path] | None = None    # None: Pictures, Windows, Desktop
         self.picker: WallpaperPicker | None = None
         self._thumbs: dict[tuple, QImage] = {}
@@ -799,8 +809,11 @@ class FlowWidget(GlassWindow):
         self._settings_animation.finished.connect(self._settings_finished)
         self.light_field = TimeField(self, "07:00", lambda: self.pal)
         self.dark_field = TimeField(self, "19:00", lambda: self.pal)
+        self.alt_light_field = TimeField(self, "09:00", lambda: self.pal)
+        self.alt_dark_field = TimeField(self, "20:00", lambda: self.pal)
         self.dim_field = PercentField(self, lambda: self.pal)
-        for field in (self.light_field, self.dark_field):
+        for field in (self.light_field, self.dark_field, self.alt_light_field,
+                      self.alt_dark_field):
             field.edit.timeChanged.connect(self._clear_settings_error)
         for field in self._field_list():
             field.hide()
@@ -941,6 +954,8 @@ class FlowWidget(GlassWindow):
         elif self.settings_progress > .9:
             base = self.EXPANDED[1]
             areas.update({
+                "alt_enabled": self.box(16, base + self.ALT_TOP, 288, self.ROW),
+                **({f"day_{i}": self.day_box(i) for i in range(7)} if self.settings_alt else {}),
                 "startup": self.box(16, base + self.STARTUP_TOP, 288, self.ROW),
                 **({"follow_light": self.box(16, base + self.FOLLOW_TOP, 288, self.ROW)}
                    if self.settings_sensor else {}),
@@ -949,6 +964,12 @@ class FlowWidget(GlassWindow):
                 "save": self.box(116, base + self.BUTTON_TOP, 90, 32),
                 "cancel": self.box(214, base + self.BUTTON_TOP, 90, 32)})
         return areas
+
+    def day_box(self, i: int) -> QRectF:
+        """Seven equal day chips across the row, Monday first."""
+        pitch = (288 + self.GAP) / 7
+        return self.box(16 + i * pitch, self.EXPANDED[1] + self.DAYS_TOP,
+                        pitch - self.GAP, self.ROW)
 
     def swatch_box(self, i: int) -> QRectF:
         x = 16 + i * self.SWATCH_PITCH + (288 - 8 * self.SWATCH_PITCH) / 2
@@ -1013,6 +1034,14 @@ class FlowWidget(GlassWindow):
             self._save_integrated_settings()
         elif name == "startup":
             self.settings_startup = not self.settings_startup
+            self.update()
+        elif name == "alt_enabled":
+            self.settings_alt = not self.settings_alt
+            self._clear_settings_error()
+            self._relayout_open_panel()
+        elif name and name.startswith("day_"):
+            self.settings_alt_days ^= {int(name[4:])}
+            self._clear_settings_error()
             self.update()
         elif name == "follow_light":
             self.settings_follow_light = not self.settings_follow_light
@@ -1139,10 +1168,16 @@ class FlowWidget(GlassWindow):
         self.settings_startup = values["startup"]
         self.settings_follow_light = values.get("follow_light", False)
         self.settings_update_on_launch = values.get("update_on_launch", True)
+        self.settings_alt = values.get("alt_enabled", False)
+        self.settings_alt_days = set(values.get("alt_days", [5, 6]))
         self._layout()
         self.settings_error = ""
         self.light_field.edit.setTime(QTime.fromString(values["light_at"], "HH:mm"))
         self.dark_field.edit.setTime(QTime.fromString(values["dark_at"], "HH:mm"))
+        self.alt_light_field.edit.setTime(
+            QTime.fromString(values.get("alt_light_at", "09:00"), "HH:mm"))
+        self.alt_dark_field.edit.setTime(
+            QTime.fromString(values.get("alt_dark_at", "20:00"), "HH:mm"))
         for field in self._field_list():
             field.restyle()
         self._position_settings_fields()
@@ -1173,21 +1208,31 @@ class FlowWidget(GlassWindow):
             self.layout_changed.emit()
 
     def _layout(self):
-        """Panel rows, shifted down when the room-light row is shown."""
-        shift = self.SENSOR_ROW if self.settings_sensor else 0
+        """Panel rows, shifted down by the weekday rows and the room-light row."""
+        alt = self.ALT_ROWS if self.settings_alt else 0
+        shift = alt + (self.SENSOR_ROW if self.settings_sensor else 0)
         cls = type(self)
+        self.FOLLOW_TOP = cls.FOLLOW_TOP + alt
         for name in ("STARTUP_DIVIDER", "STARTUP_TOP", "UPDATE_DIVIDER", "UPDATE_CAPTION_TOP",
                      "UPDATE_LAUNCH_TOP", "UPDATE_TOP", "DIVIDER_TOP", "BUTTON_TOP",
                      "SETTINGS_HEIGHT"):
             setattr(self, name, getattr(cls, name) + shift)
 
+    def _relayout_open_panel(self):
+        """A row appeared or went away while the panel is open: resize it in place."""
+        self._layout()
+        self._animate_settings(self.settings_progress)
+
     def _field_list(self):
-        return (self.light_field, self.dark_field, self.dim_field)
+        return (self.light_field, self.dark_field, self.alt_light_field, self.alt_dark_field,
+                self.dim_field)
 
     def _field_boxes(self):
         """(field, x, top within the panel, width) for each input field."""
         return ((self.light_field, 186, self.FIELD_TOPS[0], 118),
                 (self.dark_field, 186, self.FIELD_TOPS[1], 118),
+                (self.alt_light_field, 186, self.ALT_FIELD_TOPS[0], 118),
+                (self.alt_dark_field, 186, self.ALT_FIELD_TOPS[1], 118),
                 (self.dim_field, 214, self.DIM_TOP + (self.ROW2 - self.FIELD_HEIGHT) / 2, 90))
 
     def _field_panel(self, field) -> str:
@@ -1217,7 +1262,9 @@ class FlowWidget(GlassWindow):
         # once the panel has opened past its bottom edge.
         revealed = self.panel_height() * self.settings_progress
         for field, _x, top, _w in self._field_boxes():
-            field.setVisible(self.panel == self._field_panel(field) and
+            shown = self.settings_alt or field not in (self.alt_light_field,
+                                                       self.alt_dark_field)
+            field.setVisible(shown and self.panel == self._field_panel(field) and
                              revealed >= top + self.FIELD_HEIGHT)
         self.update()
 
@@ -1231,8 +1278,14 @@ class FlowWidget(GlassWindow):
         if self.panel == "settings":
             light = self.light_field.time().toString("HH:mm")
             dark = self.dark_field.time().toString("HH:mm")
-            if light == dark:
+            alt_light = self.alt_light_field.time().toString("HH:mm")
+            alt_dark = self.alt_dark_field.time().toString("HH:mm")
+            if light == dark or (self.settings_alt and alt_light == alt_dark):
                 self.settings_error = "times must differ"
+            # No day ticked: there is nothing to be different on, so it turns itself off.
+            alt_on = self.settings_alt and bool(self.settings_alt_days)
+            values.update({"alt_enabled": alt_on, "alt_days": sorted(self.settings_alt_days),
+                           "alt_light_at": alt_light, "alt_dark_at": alt_dark})
             values.update({"light_at": light, "dark_at": dark, "startup": self.settings_startup,
                            "follow_light": self.settings_follow_light,
                            "update_on_launch": self.settings_update_on_launch})
@@ -1454,6 +1507,16 @@ class FlowWidget(GlassWindow):
         self._divider(p, base)
         self._label_row(p, base + self.FIELD_TOPS[0], 164, "light mode time")
         self._label_row(p, base + self.FIELD_TOPS[1], 164, "dark mode time")
+        self._label_row(p, base + self.ALT_TOP, 236, "different times on some days")
+        self._toggle_row(p, base + self.ALT_TOP, self.ROW, self.settings_alt)
+        if self.settings_alt:
+            for i, letter in enumerate(self.DAY_LETTERS):
+                r = self.day_box(i)
+                on = i in self.settings_alt_days
+                color = paint_pill(p, r, pal, on, self.hot == f"day_{i}")
+                self.text(p, r, letter, font(12.5), color, Qt.AlignmentFlag.AlignCenter)
+            self._label_row(p, base + self.ALT_FIELD_TOPS[0], 164, "light on those days")
+            self._label_row(p, base + self.ALT_FIELD_TOPS[1], 164, "dark on those days")
         if self.settings_sensor:
             self._label_row(p, base + self.FOLLOW_TOP, 236, "follow room light")
             self._toggle_row(p, base + self.FOLLOW_TOP, self.ROW, self.settings_follow_light)

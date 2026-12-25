@@ -4,3 +4,4 @@ pyinstaller>=6.10,<7
 winrt-runtime>=2.0; sys_platform == "win32"
 winrt-Windows.Foundation>=2.0; sys_platform == "win32"
 winrt-Windows.Devices.Sensors>=2.0; sys_platform == "win32"
+tzdata>=2024.1   # time-zone rules for zoneinfo on Windows (tests and self-test)
