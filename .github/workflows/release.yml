@@ -1,18 +1,26 @@
 # Builds the Windows installer with tools/build.py (every test stage, the packaged
 # self-test, then Inno Setup).
 # - Pull requests and manual runs: the installer is kept as a workflow artifact.
-# - A pushed tag vX.Y.Z (matching APP_VERSION): also published as a GitHub release,
-#   which is where luiimu's "check for updates" looks.
+# - A release published on GitHub (tag vX.Y.Z matching APP_VERSION), or a pushed tag:
+#   the installer and its .sha256 are attached to that release, which is where luiimu's
+#   "check for updates" looks.
 name: installer
 
 on:
   push:
     tags: ["v*"]
+  release:
+    types: [published]
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: write
+
+# Publishing a release on GitHub also pushes its tag; one build at a time per tag.
+concurrency:
+  group: installer-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -84,7 +92,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $version = "${{ github.ref_name }}".TrimStart("v")
-          python -c "import re,sys; t=open('CHANGELOG.md',encoding='utf-8').read(); m=re.search(r'^## '+re.escape(sys.argv[1])+r'\n(.*?)(?=^## |\Z)', t, re.S|re.M); open('notes.md','w',encoding='utf-8').write(m.group(1).strip() if m else '')" $version
-          gh release create "${{ github.ref_name }}" --title "luiimu $version" --notes-file notes.md `
-            "dist/installer/luiimu-setup-$version.exe" "dist/installer/luiimu-setup-$version.exe.sha256"
+          $tag = "${{ github.ref_name }}"
+          $version = $tag.TrimStart("v")
+          $files = "dist/installer/luiimu-setup-$version.exe", "dist/installer/luiimu-setup-$version.exe.sha256"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            # Published on GitHub already (the release event): attach the installer.
+            gh release upload $tag @files --clobber
+          } else {
+            python -c "import re,sys; t=open('CHANGELOG.md',encoding='utf-8').read(); m=re.search(r'^## '+re.escape(sys.argv[1])+r'\n(.*?)(?=^## |\Z)', t, re.S|re.M); open('notes.md','w',encoding='utf-8').write(m.group(1).strip() if m else '')" $version
+            gh release create $tag --title "luiimu $version" --notes-file notes.md @files
+          }
