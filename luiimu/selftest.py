@@ -103,6 +103,24 @@ def _check_theme_result():
     return "mixed result detected"
 
 
+def _check_updater():
+    """The packaged exe can verify HTTPS (Windows' certificates) and read a release.
+    Nothing goes over the network."""
+    import ssl
+    from . import updater
+    ctx = ssl.create_default_context()
+    if sys.platform == "win32":
+        certs = ctx.cert_store_stats().get("x509_ca", 0)
+        assert certs > 0, "no trusted certificates loaded"
+    sha = "c" * 64
+    release = {"tag_name": "v99.0.0", "assets": [
+        {"name": "luiimu-setup-99.0.0.exe", "size": 1, "digest": "sha256:" + sha,
+         "browser_download_url": "https://github.com/x/luiimu-setup-99.0.0.exe"}]}
+    found = updater.check("1.0.0", lambda url: release, None)
+    assert found is not None and found.sha256 == sha, found
+    return "https ready, release parsed"
+
+
 CHECKS = (
     ("assets", lambda tmp: _check_assets()),
     ("fonts", lambda tmp: _check_fonts()),
@@ -112,6 +130,7 @@ CHECKS = (
     ("override-migration", _check_override_migration),
     ("desktop-state-machine", _check_desktop),
     ("theme-result", lambda tmp: _check_theme_result()),
+    ("updater", lambda tmp: _check_updater()),
 )
 
 

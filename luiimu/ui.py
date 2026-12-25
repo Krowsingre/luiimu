@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QLineEdit, QMenu, QSpi
                                QWidget)
 
 from . import wallpapers
-from .core import DARK, GLASS_COLORS, LIGHT, log, resource
+from .core import APP_VERSION, DARK, GLASS_COLORS, LIGHT, log, resource
 from .glass_motion import GlassFrame, frame_at
 
 SCALE = 1.0          # 1.0 = the concept's pixel sizes; 0.9 makes everything 10% smaller
@@ -702,6 +702,7 @@ class FlowWidget(GlassWindow):
     theme_chosen = Signal(str)               # a theme's slug, or "" for none
     themes_requested = Signal()
     wallpaper_resume_requested = Signal()    # "resume switching" after an outside change
+    update_requested = Signal()              # "check for updates" or "update now"
 
     EXPANDED = (320, 130)
     COLLAPSED = (232, 64)
@@ -728,9 +729,14 @@ class FlowWidget(GlassWindow):
     SENSOR_ROW = ROW + GAP
     STARTUP_DIVIDER = 104
     STARTUP_TOP = 120        # startup
-    DIVIDER_TOP = 168        # save / cancel
-    BUTTON_TOP = 184
-    SETTINGS_HEIGHT = 232
+    UPDATE_DIVIDER = 168
+    UPDATE_CAPTION_TOP = 184  # updates
+    UPDATE_LAUNCH_TOP = 204   # update on launch
+    UPDATE_TOP = 244          # what was found, and check for updates / update now
+    DIVIDER_TOP = 292        # save / cancel
+    BUTTON_TOP = 308
+    SETTINGS_HEIGHT = 356
+    UPDATE_BUTTON = (154, 150)   # x, width
     # The colour panel (Ctrl+C), on the same scale.
     COLOR_CAPTION_TOP = 16   # glass colour
     SWATCH_TOP = 36
@@ -765,6 +771,11 @@ class FlowWidget(GlassWindow):
         self.settings_wallpaper_switch = False
         self.settings_sensor = False
         self.settings_follow_light = False
+        self.settings_update_on_launch = True
+        # Updates, as the app reports them: idle, checking, available, downloading,
+        # installing, current (up to date) or failed.
+        self.update_state, self.update_version, self.update_fraction = "idle", "", 0.0
+        self.app_version = APP_VERSION
         self.glass_color = "mono"
         self.night = False                   # the Windows mode shown
         self.theme, self.theme_palette = "", None
@@ -775,7 +786,7 @@ class FlowWidget(GlassWindow):
         # part and saves the rest unchanged.
         self.values = {"light_at": "07:00", "dark_at": "19:00", "startup": False,
                        "wallpaper_switch": False, "light_wallpaper": "", "dark_wallpaper": "",
-                       "dim": 0, "follow_light": False}
+                       "dim": 0, "follow_light": False, "update_on_launch": True}
         self.picture_folders: list[Path] | None = None    # None: Pictures, Windows, Desktop
         self.picker: WallpaperPicker | None = None
         self._thumbs: dict[tuple, QImage] = {}
@@ -933,6 +944,8 @@ class FlowWidget(GlassWindow):
                 "startup": self.box(16, base + self.STARTUP_TOP, 288, self.ROW),
                 **({"follow_light": self.box(16, base + self.FOLLOW_TOP, 288, self.ROW)}
                    if self.settings_sensor else {}),
+                "update_on_launch": self.box(16, base + self.UPDATE_LAUNCH_TOP, 288, self.ROW),
+                "update": self.update_box(),
                 "save": self.box(116, base + self.BUTTON_TOP, 90, 32),
                 "cancel": self.box(214, base + self.BUTTON_TOP, 90, 32)})
         return areas
@@ -940,6 +953,36 @@ class FlowWidget(GlassWindow):
     def swatch_box(self, i: int) -> QRectF:
         x = 16 + i * self.SWATCH_PITCH + (288 - 8 * self.SWATCH_PITCH) / 2
         return self.box(x, self.EXPANDED[1] + self.SWATCH_TOP, self.SWATCH_PITCH, self.ROW)
+
+    def update_box(self) -> QRectF:
+        x, width = self.UPDATE_BUTTON
+        return self.box(x, self.EXPANDED[1] + self.UPDATE_TOP, width, self.ROW)
+
+    def update_busy(self) -> bool:
+        return self.update_state in ("checking", "downloading", "installing")
+
+    def update_button_text(self) -> str:
+        if self.update_state == "available":
+            return "update now"
+        if self.update_state == "checking":
+            return "checking…"
+        if self.update_state == "downloading":
+            return f"updating {round(self.update_fraction * 100)}%"
+        if self.update_state == "installing":
+            return "updating…"
+        return "check for updates"
+
+    def update_note(self) -> str:
+        """The line left of the button."""
+        return {"available": f"{self.update_version} is ready",
+                "downloading": f"getting {self.update_version}",
+                "installing": "restarting…",
+                "current": "you're up to date",
+                "failed": "couldn't check"}.get(self.update_state, "")
+
+    def set_update_state(self, state: str, version: str = "", fraction: float = 0.0):
+        self.update_state, self.update_version, self.update_fraction = state, version, fraction
+        self.update()
 
     def choose_box(self, theme: str) -> QRectF:
         top = self.EXPANDED[1] + self.WALL_ROW_TOPS[theme]
@@ -974,6 +1017,12 @@ class FlowWidget(GlassWindow):
         elif name == "follow_light":
             self.settings_follow_light = not self.settings_follow_light
             self.update()
+        elif name == "update_on_launch":
+            self.settings_update_on_launch = not self.settings_update_on_launch
+            self.update()
+        elif name == "update":
+            if not self.update_busy():
+                self.update_requested.emit()
         elif name == "wallpaper_resume":
             self.wallpaper_resume_requested.emit()
         elif name == "wallpaper_switch":
@@ -1089,6 +1138,7 @@ class FlowWidget(GlassWindow):
             return
         self.settings_startup = values["startup"]
         self.settings_follow_light = values.get("follow_light", False)
+        self.settings_update_on_launch = values.get("update_on_launch", True)
         self._layout()
         self.settings_error = ""
         self.light_field.edit.setTime(QTime.fromString(values["light_at"], "HH:mm"))
@@ -1126,7 +1176,8 @@ class FlowWidget(GlassWindow):
         """Panel rows, shifted down when the room-light row is shown."""
         shift = self.SENSOR_ROW if self.settings_sensor else 0
         cls = type(self)
-        for name in ("STARTUP_DIVIDER", "STARTUP_TOP", "DIVIDER_TOP", "BUTTON_TOP",
+        for name in ("STARTUP_DIVIDER", "STARTUP_TOP", "UPDATE_DIVIDER", "UPDATE_CAPTION_TOP",
+                     "UPDATE_LAUNCH_TOP", "UPDATE_TOP", "DIVIDER_TOP", "BUTTON_TOP",
                      "SETTINGS_HEIGHT"):
             setattr(self, name, getattr(cls, name) + shift)
 
@@ -1183,7 +1234,8 @@ class FlowWidget(GlassWindow):
             if light == dark:
                 self.settings_error = "times must differ"
             values.update({"light_at": light, "dark_at": dark, "startup": self.settings_startup,
-                           "follow_light": self.settings_follow_light})
+                           "follow_light": self.settings_follow_light,
+                           "update_on_launch": self.settings_update_on_launch})
         else:
             if self.settings_wallpaper_switch and not any(self.settings_wallpapers.values()):
                 self.settings_error = "choose a background"
@@ -1408,6 +1460,29 @@ class FlowWidget(GlassWindow):
         self._divider(p, base + self.STARTUP_DIVIDER)
         self._label_row(p, base + self.STARTUP_TOP, 236, "start with windows")
         self._toggle_row(p, base + self.STARTUP_TOP, self.ROW, self.settings_startup)
+
+        self._divider(p, base + self.UPDATE_DIVIDER)
+        cap = self.box(16, base + self.UPDATE_CAPTION_TOP, 288, 12)
+        self._caption(p, cap, "updates")
+        self._caption(p, cap, f"version {self.app_version}",
+                      Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight)
+        self._label_row(p, base + self.UPDATE_LAUNCH_TOP, 236, "update on launch")
+        self._toggle_row(p, base + self.UPDATE_LAUNCH_TOP, self.ROW,
+                         self.settings_update_on_launch)
+        note = self.update_note()
+        if note:
+            self.text(p, self.box(16, base + self.UPDATE_TOP, self.UPDATE_BUTTON[0] - 24,
+                                  self.ROW), note, font(11.5), pal.text, left)
+        r = self.update_box()
+        busy = self.update_busy()
+        p.save()
+        if busy:
+            p.setOpacity(0.6)
+        color = paint_pill(p, r, pal, self.update_state == "available",
+                           self.hot == "update" and not busy)
+        self.text(p, r, self.update_button_text(), font(12.5), color,
+                  Qt.AlignmentFlag.AlignCenter)
+        p.restore()
 
         self._paint_save_cancel(p, base + self.DIVIDER_TOP)
 

@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from luiimu import app as luiimu_app, ui  # noqa: E402
 from luiimu.core import load_settings  # noqa: E402
-from luiimu.fakes import FakeLightSensor, FakeWindows  # noqa: E402
+from luiimu.fakes import FakeLightSensor, FakeUpdates, FakeWindows  # noqa: E402
 from luiimu.windows import PowerStatus  # noqa: E402
 
 pytestmark = pytest.mark.controller
@@ -22,6 +22,7 @@ class Harness:
         self.qa = QApplication.instance() or QApplication([])
         self.tmp = tmp_path
         self.win = FakeWindows()
+        self.updates = FakeUpdates()
         self.asked = []
         self.answer = True
         self.c = None
@@ -32,7 +33,7 @@ class Harness:
 
     def start(self):
         self.c = luiimu_app.Luiimu(self.qa, True, self.tmp, services=self.win,
-                                   confirm=self.confirm)
+                                   confirm=self.confirm, updates=self.updates)
         settle(self.c)
         return self.c
 
@@ -42,12 +43,15 @@ class Harness:
             self.c.tray.hide()
             self.c.widget.close()
             self.c.desktop_event.disconnect()
+            self.c.update_event.disconnect()
 
 
 def settle(c, timeout=10):
     """Let the desktop worker finish, then deliver its results to the Qt thread."""
     for _ in range(3):
         assert c.desktop.wait_idle(timeout)
+        if c.update_thread is not None:
+            c.update_thread.join(timeout)
         c.app.processEvents()
 
 
@@ -68,7 +72,8 @@ def saved_values(c, **changes):
     v = {"light_at": s.light_at, "dark_at": s.dark_at, "startup": s.start_with_windows,
          "wallpaper_switch": s.wallpaper_switch,
          "light_wallpaper": s.light_wallpaper, "dark_wallpaper": s.dark_wallpaper,
-         "dim": s.dim_dark_wallpaper, "follow_light": s.follow_light}
+         "dim": s.dim_dark_wallpaper, "follow_light": s.follow_light,
+         "update_on_launch": s.update_on_launch}
     v.update(changes)
     return v
 
@@ -542,3 +547,109 @@ def test_a_failed_restore_warns_once_and_keeps_the_record(controller, tmp_path):
     settle(controller)
     assert controller.desktop_state == "failed" and len(sent) == 1
     assert load_settings().wallpaper_active is True   # 2.8.2's keys still say so
+
+
+# ---------------------------------------------------------------- updates
+
+from luiimu.updater import Update  # noqa: E402
+
+NEWER = Update("99.0.0", "https://github.com/x/luiimu-setup-99.0.0.exe", "b" * 64, 10)
+
+
+def start_with(harness, **settings):
+    """Start with these settings already saved, as after an earlier run."""
+    from luiimu.core import Settings, save_settings
+    s = Settings(**settings)
+    save_settings(s)
+    return harness.start()
+
+
+def test_update_on_launch_is_on_by_default_and_installs_a_newer_release(harness):
+    harness.updates.latest = NEWER
+    c = harness.start()
+    assert c.s.update_on_launch
+    assert harness.updates.downloads == ["99.0.0"]
+    assert harness.updates.installs == ["luiimu-setup-99.0.0.exe"]
+    assert c.update_state == "installing" and load_settings().update_attempted == "99.0.0"
+
+
+def test_no_update_means_no_install_and_nothing_remembered(harness):
+    c = harness.start()
+    assert harness.updates.checks == 1 and not harness.updates.installs
+    assert c.update_state == "idle" and c.s.update_available is None
+
+
+def test_with_update_on_launch_off_the_button_finds_and_remembers_an_update(harness):
+    harness.updates.latest = NEWER
+    c = start_with(harness, update_on_launch=False)
+    assert harness.updates.checks == 0                       # no network at launch
+    assert c.widget.update_button_text() == "check for updates"
+    c.update_clicked()
+    settle(c)
+    assert c.update_state == "available" and c.widget.update_button_text() == "update now"
+    assert not harness.updates.installs                      # pressing check only checks
+    assert load_settings().update_available["version"] == "99.0.0"
+
+    # Closed without updating: the next launch still says "update now", with no check.
+    harness.stop()
+    harness.updates.checks = 0
+    c = harness.start()
+    assert harness.updates.checks == 0
+    assert c.update_state == "available" and c.widget.update_button_text() == "update now"
+    assert c.widget.update_version == "99.0.0"
+    c.update_clicked()
+    settle(c)
+    assert harness.updates.installs == ["luiimu-setup-99.0.0.exe"]
+
+
+def test_update_now_uses_the_saved_update_when_offline(harness):
+    c = start_with(harness, update_on_launch=False, update_available=NEWER.as_dict())
+    harness.updates.fail_check = True
+    c.update_clicked()
+    settle(c)
+    assert harness.updates.installs == ["luiimu-setup-99.0.0.exe"]
+
+
+def test_a_saved_update_that_is_already_installed_is_forgotten(harness):
+    old = Update("1.0.0", NEWER.url, NEWER.sha256, 10).as_dict()
+    c = start_with(harness, update_on_launch=False, update_available=old,
+                   update_attempted="1.0.0")
+    assert c.update_state == "idle" and c.s.update_available is None
+    assert load_settings().update_attempted == ""
+
+
+def test_a_failed_install_is_not_retried_at_every_launch(harness):
+    harness.updates.latest = NEWER
+    c = start_with(harness, update_attempted="99.0.0")
+    assert harness.updates.checks == 1 and not harness.updates.installs
+    assert c.update_state == "available"                     # you can still press update now
+    c.update_clicked()
+    settle(c)
+    assert harness.updates.installs == ["luiimu-setup-99.0.0.exe"]
+
+
+def test_manual_check_reports_up_to_date_and_failure(harness):
+    c = start_with(harness, update_on_launch=False)
+    c.update_clicked()
+    settle(c)
+    assert c.update_state == "current" and c.widget.update_note() == "you're up to date"
+    c._update_note_over()
+    assert c.update_state == "idle"
+    harness.updates.fail_check = True
+    c.update_clicked()
+    settle(c)
+    assert c.update_state == "failed" and c.widget.update_note() == "couldn't check"
+
+
+def test_a_failed_download_keeps_update_now(harness):
+    harness.updates.latest = NEWER
+    harness.updates.fail_download = True
+    c = harness.start()
+    assert not harness.updates.installs
+    assert c.update_state == "available" and not c.update_busy
+
+
+def test_update_on_launch_is_saved_from_settings(harness):
+    c = harness.start()
+    c._settings_saved(saved_values(c, update_on_launch=False))
+    assert load_settings().update_on_launch is False

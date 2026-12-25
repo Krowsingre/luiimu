@@ -1,7 +1,49 @@
-# luiimu 2.8.3
+# luiimu 2.9.0
 
 Automatic light/dark transitions for Windows 11, with a frosted-glass widget, a tray icon
 settings built into the widget, and optional light and dark wallpapers.
+
+## Install
+
+Download `luiimu-setup-<version>.exe` from the
+[latest release](https://github.com/krowsingre/luiimu/releases/latest) and run it. It
+installs for your account only (no admin prompt) into
+`%LOCALAPPDATA%\Programs\luiimu`, with a Start menu entry. Your settings stay where they
+always were (`%LOCALAPPDATA%\luiimu`).
+
+Windows may show a SmartScreen warning the first time, because the installer isn't
+code-signed: choose *More info* > *Run anyway*.
+
+Moving from a `build.bat` build: install, then copy anything you added to the old
+`dist\luiimu\Wallpapers`, `Themes` or `Music` into the same folders in
+`%LOCALAPPDATA%\Programs\luiimu`. Start with Windows moves to the installed copy by itself.
+
+## Updates
+
+Settings > updates:
+
+- **update on launch** (on by default): each time luiimu starts it asks GitHub for the
+  latest release, and if it is newer, downloads it, installs it silently and starts
+  again. If an update fails to install, luiimu won't retry that version at every launch;
+  it waits for you to press *update now*.
+- **check for updates** checks now. If there is an update the button turns into
+  **update now**. luiimu remembers a found update, so if you close it without updating
+  (and update on launch is off), the button still says *update now* next time, without
+  checking again.
+- With update on launch off, luiimu makes no network connection until you press the
+  button. Updating is the only thing luiimu uses the network for.
+- Every download is checked against the SHA-256 published with the release before it
+  runs. Updating never touches your own files in Wallpapers, Themes or Music: the
+  installer adds its bundled pictures, themes and music only where a file doesn't exist
+  yet, and never removes them (uninstalling leaves those folders too).
+- Running from source, *update now* opens the releases page instead.
+
+Making a release: set `APP_VERSION` in `luiimu/core.py`, add the CHANGELOG section,
+merge, then push a tag `v<version>` (for example `git tag v2.9.0 && git push origin v2.9.0`).
+The `installer` GitHub workflow builds and tests everything, makes the installer and
+publishes the release. Every pull request also builds the installer, as a workflow artifact.
+
+## How it's made
 
 Python + PySide6 + PyInstaller. The code is split by job:
 
@@ -16,12 +58,15 @@ Python + PySide6 + PyInstaller. The code is split by job:
 | `luiimu/fakes.py` | A pretend Windows, for the controller tests (on every OS) and `--self-test`. |
 | `luiimu/selftest.py` | `luiimu.exe --self-test --report <file>`: checks a build without touching anything real. |
 | `luiimu/faults.py` | Named crash points, so the tests can interrupt every save and wallpaper call. |
+| `luiimu/updater.py` | Checks GitHub for a newer release, downloads and verifies its installer, and starts it. No Qt. |
 | `luiimu/imaging.py` | The dimmed copy of your wallpaper (runs in the background). |
 | `luiimu/glass_motion.py` | The maths behind the glass animation. No Qt. |
 | `luiimu/app.py` | Wires it together: one heartbeat, the tray, Escape keys, single instance. |
 | `luiimu/bench.py` | Measures how fast the screen finishes switching. See SWITCHING.md. |
 | `tests/` | In stages: `unit`, `controller`, `qt`, `win` (real Windows, opt-in) and `packaged` (the built exe). Every test must have exactly one stage. |
 | `tools/build.py` | The build that `build.bat` runs: tests, PyInstaller into `build\stage`, content checks, deploy with rollback. |
+| `tools/installer.py`, `tools/installer.iss` | The Inno Setup installer, made from a verified `dist\luiimu` (without your own files) and the repository's Wallpapers, Themes and Music. |
+| `.github/workflows/release.yml` | Builds the installer on every pull request, and publishes a release for a `v*` tag. |
 | `tools/perf.py` | Startup, idle CPU, memory and size of a build, compared with earlier releases. |
 
 ## Build and run
@@ -33,6 +78,8 @@ Python + PySide6 + PyInstaller. The code is split by job:
    runs the packaged self-test, and only then swaps the new build in. If anything fails,
    `dist\luiimu` is left as it was. The build before is kept in `dist\luiimu.previous`.
 3. Launch `dist\luiimu\luiimu.exe`. Keep the `dist\luiimu` folder together.
+4. With [Inno Setup 6](https://jrsoftware.org/isinfo.php) installed, the build also makes
+   `dist\installer\luiimu-setup-<version>.exe` (or run `py tools\installer.py` later).
 
 To run from source: `py run.py`. To run the tests: `py -m pytest` (or one stage:
 `py -m pytest -m controller`). The real-Windows tests change the theme and wallpaper for a

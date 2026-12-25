@@ -137,3 +137,50 @@ class FakeWindows:
 
     def describe_platform(self) -> str:
         return "fake Windows"
+
+
+class FakeUpdates:
+    """Stands in for luiimu.updater: no network, no installer. Set `latest` to the
+    release GitHub would report (an updater.Update, or None), and the fail_* flags to
+    simulate trouble. The controller tests also wait on `idle` for the worker thread."""
+
+    from .updater import RELEASES_PAGE, Update   # noqa: F401 - same API as the module
+    from .updater import is_newer as _is_newer
+    is_newer = staticmethod(_is_newer)
+
+    def __init__(self, latest=None, installable: bool = True):
+        self.latest = latest
+        self.installable = installable
+        self.fail_check = self.fail_download = self.fail_install = False
+        self.checks = 0
+        self.downloads: list = []
+        self.installs: list = []
+        self.idle = threading.Event()
+        self.idle.set()
+
+    def check(self):
+        self.checks += 1
+        if self.fail_check:
+            from .updater import UpdateError
+            raise UpdateError("offline (simulated)")
+        if self.latest is not None and self.is_newer(self.latest.version):
+            return self.latest
+        return None
+
+    def download(self, update, progress=None):
+        if self.fail_download:
+            from .updater import UpdateError
+            raise UpdateError("download failed (simulated)")
+        if progress:
+            progress(0.5)
+            progress(1.0)
+        self.downloads.append(update.version)
+        return Path(f"luiimu-setup-{update.version}.exe")
+
+    def can_install(self) -> bool:
+        return self.installable
+
+    def install(self, path) -> None:
+        if self.fail_install:
+            raise OSError("installer missing (simulated)")
+        self.installs.append(Path(path).name)
