@@ -760,6 +760,7 @@ class FlowWidget(GlassWindow):
     WALL_CAPTION_TOP = 164   # background / wallpaper
     DIM_TOP = 184
     WALL_SWITCH_TOP = 228
+    SCREENS_TOP = 272        # screen chips: only with two or more screens connected
     WALL_ROW_TOPS = {LIGHT: 272, DARK: 320}
     WALL_ROW_HEIGHT = 40
     COLOR_DIVIDER_TOP = 376  # save / cancel
@@ -805,7 +806,11 @@ class FlowWidget(GlassWindow):
         self.night = False                   # the Windows mode shown
         self.theme, self.theme_palette = "", None
         self.theme_names: list[tuple[str, str]] = []    # (slug, name), set by the app
-        self.settings_wallpapers = {LIGHT: "", DARK: ""}
+        self._all_wallpapers = {LIGHT: "", DARK: ""}
+        # Per-screen pictures: {device path: {light, dark}}; "" means "same as all".
+        self.settings_screen_wallpapers: dict[str, dict] = {}
+        self.screens: list[tuple[str, str]] = []     # connected screens (path, label), by position
+        self.wall_scope = ""                         # "" = all screens, or a screen's path
         self.wallpaper_paused = False            # you changed the wallpaper outside luiimu
         # The saved settings, as the app last gave them: each panel edits its own
         # part and saves the rest unchanged.
@@ -868,6 +873,42 @@ class FlowWidget(GlassWindow):
                      Qt.Key.Key_M: self.toggle_collapsed}
         self._key_filter = WidgetKeys(self)
         QApplication.instance().installEventFilter(self._key_filter)
+
+    @property
+    def settings_wallpapers(self) -> dict:
+        """The pictures being edited: all screens', or the chosen screen's."""
+        if self.wall_scope:
+            return self.settings_screen_wallpapers.setdefault(self.wall_scope,
+                                                              {LIGHT: "", DARK: ""})
+        return self._all_wallpapers
+
+    @settings_wallpapers.setter
+    def settings_wallpapers(self, value: dict):
+        self._all_wallpapers = value
+
+    def set_screens(self, screens: list[tuple[str, str]]):
+        """Connected screens, left to right. Chips appear for two or more."""
+        self.screens = list(screens) if len(screens) >= 2 else []
+        if self.wall_scope and self.wall_scope not in dict(self.screens):
+            self.wall_scope = ""
+        self._layout_colors()
+        if self.settings_open and self.panel == "colors":
+            self._animate_settings(self.settings_progress)
+
+    def _layout_colors(self):
+        """The colour panel's rows below the switch, moved down by the screen chips."""
+        cls = type(self)
+        shift = self.ROW + self.GAP if self.screens else 0
+        self.WALL_ROW_TOPS = {k: v + shift for k, v in cls.WALL_ROW_TOPS.items()}
+        for name in ("COLOR_DIVIDER_TOP", "COLOR_BUTTON_TOP", "COLORS_HEIGHT"):
+            setattr(self, name, getattr(cls, name) + shift)
+
+    def screen_box(self, i: int) -> QRectF:
+        """Chip i of "all" plus one per screen, equal widths across the row."""
+        n = len(self.screens) + 1
+        pitch = (288 + self.GAP) / n
+        return self.box(16 + i * pitch, self.EXPANDED[1] + self.SCREENS_TOP,
+                        pitch - self.GAP, self.ROW)
 
     def _size(self) -> QSize:
         w, h = self.COLLAPSED if self.collapsed else self.EXPANDED
@@ -978,6 +1019,8 @@ class FlowWidget(GlassWindow):
                                                      72, 24)
             areas.update({
                 "wallpaper_switch": self.box(16, base + self.WALL_SWITCH_TOP, 288, self.ROW2),
+                **({f"screen_{i}": self.screen_box(i) for i in range(len(self.screens) + 1)}
+                   if self.screens else {}),
                 "choose_" + LIGHT: self.choose_box(LIGHT),
                 "choose_" + DARK: self.choose_box(DARK),
                 "save": self.box(116, base + self.COLOR_BUTTON_TOP, 90, 32),
@@ -1097,6 +1140,10 @@ class FlowWidget(GlassWindow):
         elif name == "update":
             if not self.update_busy():
                 self.update_requested.emit()
+        elif name and name.startswith("screen_"):
+            i = int(name[len("screen_"):])
+            self.wall_scope = "" if i == 0 else self.screens[i - 1][0]
+            self.update()
         elif name == "wallpaper_resume":
             self.wallpaper_resume_requested.emit()
         elif name == "wallpaper_switch":
@@ -1179,6 +1226,11 @@ class FlowWidget(GlassWindow):
             v = self.values
             self.settings_wallpaper_switch = v["wallpaper_switch"]
             self.settings_wallpapers = {LIGHT: v["light_wallpaper"], DARK: v["dark_wallpaper"]}
+            self.settings_screen_wallpapers = {
+                path: {LIGHT: e.get(LIGHT, ""), DARK: e.get(DARK, "")}
+                for path, e in (v.get("monitor_wallpapers") or {}).items()}
+            self.wall_scope = ""
+            self._layout_colors()
             self.dim_field.edit.setValue(v.get("dim", 0))
             self.settings_error = ""
             self.dim_field.restyle()
@@ -1391,11 +1443,16 @@ class FlowWidget(GlassWindow):
                            "follow_light": self.settings_follow_light,
                            "update_on_launch": self.settings_update_on_launch})
         else:
-            if self.settings_wallpaper_switch and not any(self.settings_wallpapers.values()):
+            screens = {path: dict(e, label=dict(self.screens).get(path, ""))
+                       for path, e in self.settings_screen_wallpapers.items()
+                       if e.get(LIGHT) or e.get(DARK)}
+            if self.settings_wallpaper_switch and not any(self._all_wallpapers.values()) and \
+                    not screens:
                 self.settings_error = "choose a background"
             values.update({"wallpaper_switch": self.settings_wallpaper_switch,
-                           "light_wallpaper": self.settings_wallpapers[LIGHT],
-                           "dark_wallpaper": self.settings_wallpapers[DARK],
+                           "light_wallpaper": self._all_wallpapers[LIGHT],
+                           "dark_wallpaper": self._all_wallpapers[DARK],
+                           "monitor_wallpapers": screens,
                            "dim": self.dim_field.edit.value()})
         if self.settings_error:
             self.update()
@@ -1755,6 +1812,11 @@ class FlowWidget(GlassWindow):
                         "paused: changed outside luiimu" if self.wallpaper_paused
                         else "presets remain saved when off")
         self._toggle_row(p, top, self.ROW2, self.settings_wallpaper_switch)
+        for i, label in enumerate(["all"] + [str(n + 1) for n in range(len(self.screens))]):
+            r = self.screen_box(i)
+            scope = "" if i == 0 else self.screens[i - 1][0]
+            color = paint_pill(p, r, pal, scope == self.wall_scope, self.hot == f"screen_{i}")
+            self.text(p, r, label, font(12.5), color, Qt.AlignmentFlag.AlignCenter)
 
         p.save()
         if not self.settings_wallpaper_switch:
@@ -1764,6 +1826,9 @@ class FlowWidget(GlassWindow):
             self.text(p, self.box(16, top, 80, self.WALL_ROW_HEIGHT), f"{theme} mode\nbackground",
                       font(12.5), pal.text, left)
             value = self.settings_wallpapers[theme]
+            inherited = bool(self.wall_scope) and not value
+            if inherited:
+                value = self._all_wallpapers[theme]       # this screen uses all screens'
             thumb = self.box(104, top + 2, 52, 36)
             frame = QPainterPath()
             frame.addRoundedRect(thumb, u(7), u(7))
@@ -1781,7 +1846,9 @@ class FlowWidget(GlassWindow):
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawPath(frame)
             name_box = self.box(164, top, 66, self.WALL_ROW_HEIGHT)
-            if not value:
+            if inherited:
+                name = "same as all"
+            elif not value:
                 name = "none"
             elif image is None:
                 name = "missing"
