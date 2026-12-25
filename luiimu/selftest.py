@@ -133,7 +133,8 @@ def _check_schedule():
         datetime(2026, 11, 1, 5, 30, tzinfo=timezone.utc), "repeated hour"
     zone = windows.local_zone()
     if zone is None:
-        return "zoneinfo rules ok" + ("" if sys.platform != "win32" else "; NO Windows zone")
+        assert sys.platform != "win32", "Windows time zone unavailable"
+        return "zoneinfo rules ok"
     start = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
     python = schedule.LocalZone()
     bad = [t for t in (start + timedelta(hours=h) for h in range(0, 24 * 366, 7))
