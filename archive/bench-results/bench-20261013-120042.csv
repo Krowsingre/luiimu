@@ -1,0 +1,31 @@
+method,to,rep,first_ms,half_ms,p95_ms,last_ms,spread_ms,cells,last_region,note
+classic,dark,1,,,,,,,,too little changed on screen to measure
+classic,light,1,,,,,,,,too little changed on screen to measure
+atomic,dark,1,,,,,,,,too little changed on screen to measure
+atomic,light,1,,,,,,,,too little changed on screen to measure
+atomic-quiet,dark,1,,,,,,,,too little changed on screen to measure
+atomic-quiet,light,1,,,,,,,,too little changed on screen to measure
+system-first,dark,1,,,,,,,,too little changed on screen to measure
+system-first,light,1,,,,,,,,too little changed on screen to measure
+classic,dark,2,,,,,,,,too little changed on screen to measure
+classic,light,2,,,,,,,,too little changed on screen to measure
+atomic,dark,2,,,,,,,,too little changed on screen to measure
+atomic,light,2,,,,,,,,too little changed on screen to measure
+atomic-quiet,dark,2,,,,,,,,too little changed on screen to measure
+atomic-quiet,light,2,,,,,,,,too little changed on screen to measure
+system-first,dark,2,,,,,,,,too little changed on screen to measure
+system-first,light,2,,,,,,,,too little changed on screen to measure
+classic,dark,3,,,,,,,,too little changed on screen to measure
+classic,light,3,,,,,,,,too little changed on screen to measure
+atomic,dark,3,,,,,,,,too little changed on screen to measure
+atomic,light,3,,,,,,,,too little changed on screen to measure
+atomic-quiet,dark,3,,,,,,,,too little changed on screen to measure
+atomic-quiet,light,3,,,,,,,,too little changed on screen to measure
+system-first,dark,3,,,,,,,,too little changed on screen to measure
+system-first,light,3,,,,,,,,too little changed on screen to measure
+Windows Settings,dark,1,,,,,,,,no switch seen
+Windows Settings,light,1,,,,,,,,no switch seen
+Windows Settings,dark,2,,,,,,,,no switch seen
+Windows Settings,light,2,,,,,,,,no switch seen
+Windows Settings,dark,3,,,,,,,,no switch seen
+Windows Settings,light,3,,,,,,,,no switch seen

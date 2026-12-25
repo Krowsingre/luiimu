@@ -1,0 +1,18 @@
+luiimu bench 20261013-120454  screen 1920x1080  10 fps  sys.getwindowsversion(major=10, minor=0, build=26200, platform=2, service_pack='')
+
+method           to      n   first    half  95% done    last  spread   last to settle
+--------------------------------------------------------------------------------------------
+classic          dark    3     652    2069      3386    3386    2243   top left
+classic          light   3     673    1588      2692    2692    2605   top left
+atomic           dark    3     854    2288      3510    3510    2656   top left
+atomic           light   3     799    1839      2187    2187    2073   top left
+atomic-quiet     dark    3     480     858      3194    3194    2734   top left
+atomic-quiet     light   3     399     399       617     617     296   top left
+system-first     dark    3     668    1358      1358    1358     643   top left
+system-first     light   3     916    1943      3890    3890    2995   top left
+Windows Settings dark    3       0    1174      3119    3469    3469   top left
+Windows Settings light   3       0     130       161     161     161   top centre
+
+All times in ms. For luiimu methods they count from the moment luiimu switched;
+for Windows Settings, from the first change seen on screen (so 'first' is ~0).
+'spread' = first change to last change, the stagger you see. Compare it across rows.
