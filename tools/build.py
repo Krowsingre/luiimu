@@ -12,6 +12,9 @@ Order:
  5. Deploy: dist\\luiimu -> dist\\luiimu.rollback, stage -> dist\\luiimu, then check
     the final folder again. Any failure puts the old dist\\luiimu back.
  6. On success, dist\\luiimu.rollback becomes dist\\luiimu.previous.
+ 7. The installer, dist\\installer\\luiimu-setup-<version>.exe, from the verified
+    dist\\luiimu (tools\\installer.py). Skipped if Inno Setup 6 isn't installed, unless
+    --installer is given (the release workflow does).
 
 Nothing here deletes your content: an old build is only ever renamed, and the one
 before it is kept as dist\\luiimu.previous.
@@ -234,7 +237,9 @@ def self_test(exe: Path, report: Path) -> None:
 
 # ---------------------------------------------------------------- main
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    need_installer = "--installer" in argv
     build = ROOT / "build"
     stage = build / "stage"
     dist_app = ROOT / "dist" / APP
@@ -273,6 +278,19 @@ def main() -> int:
         say(f"dist\\{APP} is unchanged." if "ROLLBACK FAILED" not in str(exc) else "")
         return 1
     say(f"\nBuilt: dist\\{APP}\\{APP}.exe (the build before it is in dist\\{APP}.previous)")
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import installer
+    say("\nInstaller")
+    if installer.find_iscc() is None and not need_installer:
+        say("  skipped: Inno Setup 6 isn't installed (https://jrsoftware.org/isinfo.php)")
+        return 0
+    try:
+        setup = installer.build(dist_app, ROOT)
+    except installer.InstallerError as exc:
+        say(f"\nINSTALLER FAILED: {exc}\ndist\\{APP} was built and is fine.")
+        return 1
+    say(f"Installer: {setup.relative_to(ROOT)}")
     return 0
 
 

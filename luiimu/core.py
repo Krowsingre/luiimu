@@ -16,7 +16,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 APP_NAME = "luiimu"
-APP_VERSION = "2.8.3"
+APP_VERSION = "2.9.0"
 
 LIGHT, DARK = "light", "dark"
 # Glass colours: mono plus the rainbow. Each is drawn brighter in light mode, deeper in dark.
@@ -131,6 +131,13 @@ class Settings:
     override: dict | None = field(default=None)
     # The note shown once before luiimu first replaces the desktop picture.
     wallpaper_notice_seen: bool = False
+    # Updates (luiimu.updater). On by default: at launch luiimu checks GitHub and installs
+    # a newer release. update_available remembers one that was found but not installed,
+    # so "update now" survives a restart. update_attempted: the version last handed to the
+    # installer, so a failed install is not retried at every launch.
+    update_on_launch: bool = True
+    update_available: dict | None = field(default=None)
+    update_attempted: str = ""
 
     @property
     def light_time(self) -> time:
@@ -212,7 +219,13 @@ _RULES = {
     "widget_x": _optional_int,
     "widget_y": _optional_int,
     "override": lambda v: v is None or _valid_override(v),
+    "update_available": lambda v: _valid_update(v),
 }
+
+
+def _valid_update(v) -> bool:
+    from .updater import valid_saved
+    return valid_saved(v)
 
 
 def _valid(key: str, value, default) -> bool:

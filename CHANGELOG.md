@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.9.0
+
+- **luiimu has an installer.** `luiimu-setup-2.9.0.exe` installs it for your account
+  (no admin prompt) with a Start menu entry. You no longer need `build.bat` to use it.
+- **luiimu updates itself.** Settings has a new *updates* section:
+  - *update on launch*, on by default, installs a newer release whenever luiimu starts,
+    then starts it again.
+  - *check for updates* turns into *update now* when there is one. A found update is
+    remembered, so the button still says *update now* after you close and reopen
+    luiimu. The tray menu has the same item.
+  - Downloads come from the GitHub releases page and are checked against their
+    published SHA-256. An update that fails to install isn't retried at every launch.
+  - Updating never touches your files in Wallpapers, Themes or Music.
+- Checking for updates is the only network use in luiimu, and with update on launch
+  off nothing connects until you press the button.
+
 ## 2.8.3
 
 A reliability release: no new features. Everything here fixes something that could go

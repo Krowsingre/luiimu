@@ -3,16 +3,18 @@ from __future__ import annotations
 
 import getpass
 import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, Qt, QtMsgType, QTimer, Signal, qInstallMessageHandler
-from PySide6.QtGui import QIcon
+from PySide6.QtCore import (QEvent, QObject, Qt, QtMsgType, QTimer, QUrl, Signal,
+                            qInstallMessageHandler)
+from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon, QMenu
 
-from . import desktop, imaging, themes, wallpapers, windows
+from . import desktop, imaging, themes, updater, wallpapers, windows
 from .core import (APP_VERSION, DARK, GLASS_COLORS, LIGHT, RoomLight, data_dir, decide,
                    format_clock, load_settings, log, make_override, resource, save_settings,
                    setup_logging, wallpaper_for)
@@ -26,6 +28,7 @@ WALLPAPER_NOTICE = ("luiimu will replace your desktop picture and put yours back
                     "luiimu may put back a still picture instead.")
 ESCAPE_WINDOW_MS = 450       # second Escape within this exits
 INSTANCE_NAME = f"luiimu-{getpass.getuser()}"
+UPDATE_NOTE_MS = 4000       # "up to date" / "couldn't check" shows this long
 
 
 class EscapeKeys(QObject):
@@ -58,15 +61,17 @@ class EscapeKeys(QObject):
 
 class Luiimu(QObject):
     desktop_event = Signal(object)         # from the desktop worker, delivered on the Qt thread
+    update_event = Signal(object)          # from the update worker, likewise
 
     def __init__(self, app: QApplication, start_hidden: bool, log_dir, services=None,
-                 confirm=None):
+                 confirm=None, updates=None):
         """services: luiimu.windows (the default) or a stand-in such as
         luiimu.fakes.FakeWindows. confirm(text) -> bool asks before luiimu first
-        replaces the desktop picture."""
+        replaces the desktop picture. updates: luiimu.updater or luiimu.fakes.FakeUpdates."""
         super().__init__()
         self.app, self.log_dir = app, log_dir
         self.w = services or windows
+        self.updates = updates or updater
         self.confirm = confirm or self._ask
         self.s = load_settings()
         # requested: what the schedule or you want. applied: the last request Windows
@@ -106,6 +111,7 @@ class Luiimu(QObject):
         self.widget.theme_chosen.connect(self.set_theme_pack)
         self.widget.themes_requested.connect(self._load_themes)
         self.widget.wallpaper_resume_requested.connect(self.resume_wallpaper)
+        self.widget.update_requested.connect(self.update_clicked)
 
         self.tray = QSystemTrayIcon(tray_icon(self.w.current_theme() != LIGHT), app)
         self.tray.activated.connect(self._tray_clicked)
@@ -123,6 +129,7 @@ class Luiimu(QObject):
         self.beat.start()
         self._sync_wallpaper(None)         # finish anything an earlier run left undone
         self.heartbeat()
+        self._start_updates()
 
         self.widget.place(self.s.widget_x, self.s.widget_y)
         if self.s.widget_visible and not start_hidden:
@@ -425,7 +432,8 @@ class Luiimu(QObject):
                 "wallpaper_switch": s.wallpaper_switch,
                 "light_wallpaper": s.light_wallpaper, "dark_wallpaper": s.dark_wallpaper,
                 "dim": s.dim_dark_wallpaper,
-                "light_sensor": self.sensor.available, "follow_light": s.follow_light}
+                "light_sensor": self.sensor.available, "follow_light": s.follow_light,
+                "update_on_launch": s.update_on_launch}
 
     def _settings_saved(self, v: dict):
         light_at, dark_at, startup = v["light_at"], v["dark_at"], v["startup"]
@@ -444,6 +452,9 @@ class Luiimu(QObject):
         if v["follow_light"] != self.s.follow_light:
             self.s.follow_light = v["follow_light"]
             self.room.theme = None                         # decide afresh from the next reading
+        if v.get("update_on_launch", self.s.update_on_launch) != self.s.update_on_launch:
+            self.s.update_on_launch = v["update_on_launch"]
+            log.info("Update on launch = %s", self.s.update_on_launch)
         if self.s.override:
             self.s.override = make_override(datetime.now(), self.s, self.s.override["theme"])
         if startup != self.s.start_with_windows:
@@ -458,6 +469,164 @@ class Luiimu(QObject):
         self.applied = None
         self.force_next = True
         self.heartbeat()
+
+    # ------------------------------------------------------------ updates
+
+    def _start_updates(self):
+        """At launch: forget a saved update that is already installed, then check (and
+        install) if update on launch is on. With it off, nothing touches the network
+        until you press "check for updates"; a saved update still shows "update now"."""
+        self.update_event.connect(self._on_update_event)
+        self.update_busy = False
+        self.update_state = "idle"
+        self.update_thread: threading.Thread | None = None
+        self._update_note = QTimer(self, singleShot=True, interval=UPDATE_NOTE_MS)
+        self._update_note.timeout.connect(self._update_note_over)
+        saved = self.updates.Update.from_dict(self.s.update_available) \
+            if self.s.update_available else None
+        if self.s.update_available and (saved is None or not self.updates.is_newer(saved.version)):
+            log.info("Saved update %s is installed or invalid; forgetting it",
+                     (self.s.update_available or {}).get("version"))
+            self.s.update_available = None
+            self._save()
+        if self.s.update_attempted and not self.updates.is_newer(self.s.update_attempted):
+            self.s.update_attempted = ""           # that install worked
+            self._save()
+        self._set_update_state("available" if self.s.update_available else "idle")
+        if self.s.update_on_launch:
+            self._run_update_job(self._job_check, auto=True)
+
+    def pending_update(self):
+        if not self.s.update_available:
+            return None
+        return self.updates.Update.from_dict(self.s.update_available)
+
+    def update_clicked(self):
+        """The Settings button: "check for updates", or "update now" once one is found."""
+        if self.update_busy:
+            return
+        if self.update_state == "available" and self.pending_update() is not None:
+            self.install_update()
+        else:
+            self._run_update_job(self._job_check, auto=False)
+
+    def install_update(self):
+        if self.update_busy:
+            return
+        if not self.updates.can_install():
+            # Running from source: there is no installed copy to replace.
+            QDesktopServices.openUrl(QUrl(self.updates.RELEASES_PAGE))
+            return
+        self._run_update_job(self._job_install, auto=False)
+
+    def _run_update_job(self, job, auto: bool):
+        self.update_busy = True
+        self._update_note.stop()
+        self._set_update_state("checking" if job == self._job_check else "downloading")
+        saved = self.pending_update()
+        self.update_thread = threading.Thread(target=job, args=(auto, saved),
+                                              name="luiimu-update", daemon=True)
+        self.update_thread.start()
+
+    # These two run on the worker thread and only report back through update_event.
+
+    def _job_check(self, auto: bool, saved):
+        try:
+            found = self.updates.check()
+            self.update_event.emit({"kind": "checked", "update": found, "auto": auto})
+        except Exception as exc:              # noqa: BLE001 (any failure: couldn't check)
+            self.update_event.emit({"kind": "error", "what": "check", "error": str(exc),
+                                    "auto": auto})
+
+    def _job_install(self, auto: bool, saved):
+        try:
+            try:
+                latest = self.updates.check() or saved
+            except Exception as exc:          # offline now: the one found earlier will do
+                log.warning("Update re-check failed (%s); using the saved update", exc)
+                latest = saved
+            if latest is None:
+                self.update_event.emit({"kind": "checked", "update": None, "auto": auto})
+                return
+            self.update_event.emit({"kind": "found", "update": latest})
+            path = self.updates.download(
+                latest, progress=lambda f: self.update_event.emit({"kind": "progress",
+                                                                   "fraction": f}))
+            self.update_event.emit({"kind": "downloaded", "update": latest, "path": path})
+        except Exception as exc:              # noqa: BLE001
+            self.update_event.emit({"kind": "error", "what": "download", "error": str(exc),
+                                    "auto": auto})
+
+    def _on_update_event(self, e: dict):
+        kind = e["kind"]
+        if kind == "progress":
+            self._set_update_state("downloading", e["fraction"])
+            return
+        if kind == "found":
+            self._remember_update(e["update"])
+            return
+        if kind == "error":
+            self.update_busy = False
+            log.warning("Update %s failed: %s", e["what"], e["error"])
+            if self.pending_update() is not None:
+                self._set_update_state("available")
+            else:
+                self._set_update_state("idle" if e["auto"] else "failed")
+                if not e["auto"]:
+                    self._update_note.start()
+            return
+        if kind == "checked":
+            self.update_busy = False
+            found = e["update"]
+            if found is None:
+                if self.s.update_available:
+                    self.s.update_available = None
+                    self._save()
+                self._set_update_state("idle" if e["auto"] else "current")
+                if not e["auto"]:
+                    self._update_note.start()
+                return
+            self._remember_update(found)
+            self._set_update_state("available")
+            if e["auto"] and self.s.update_on_launch:
+                if found.version == self.s.update_attempted:
+                    log.info("Update %s was tried before and didn't install; waiting for "
+                             "update now", found.version)
+                elif self.updates.can_install():
+                    self.install_update()
+            return
+        if kind == "downloaded":
+            self.update_busy = False
+            self._begin_install(e["update"], e["path"])
+
+    def _remember_update(self, found):
+        data = found.as_dict()
+        if self.s.update_available != data:
+            self.s.update_available = data
+            self._save()
+
+    def _begin_install(self, found, path):
+        self.s.update_attempted = found.version
+        self._save()
+        self._set_update_state("installing")
+        try:
+            self.updates.install(path)
+        except OSError as exc:
+            log.exception("Could not start the installer")
+            self._set_update_state("available")
+            QMessageBox.warning(None, "luiimu", f"Could not start the update:\n{exc}")
+            return
+        log.info("Quitting so the installer can update luiimu to %s", found.version)
+        self.quit()
+
+    def _update_note_over(self):
+        if self.update_state in ("current", "failed"):
+            self._set_update_state("available" if self.pending_update() else "idle")
+
+    def _set_update_state(self, state: str, fraction: float = 0.0):
+        self.update_state = state
+        pending = self.pending_update()
+        self.widget.set_update_state(state, pending.version if pending else "", fraction)
 
     def set_widget_visible(self, visible: bool):
         if visible:
@@ -534,6 +703,11 @@ class Luiimu(QObject):
         self.menu.addAction('Open logs folder', lambda: self.w.open_folder(self.log_dir))
         self.menu.addAction('Settings...', self.open_settings)
         self.menu.addSeparator()
+        pending = self.pending_update()
+        label = f'Update now ({pending.version})' if self.update_state == "available" and \
+            pending else 'Check for updates'
+        updates = self.menu.addAction(label, self.update_clicked)
+        updates.setEnabled(not self.update_busy)
         self.menu.addAction('Exit', self.quit)
 
     def _open_folder(self, path: Path):

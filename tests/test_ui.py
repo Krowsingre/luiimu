@@ -15,7 +15,8 @@ from luiimu.core import DARK, LIGHT  # noqa: E402
 pytestmark = pytest.mark.qt
 
 VALUES = {"light_at": "07:00", "dark_at": "19:00", "startup": False, "wallpaper_switch": False,
-          "light_wallpaper": "", "dark_wallpaper": "", "dim": 0, "follow_light": False}
+          "light_wallpaper": "", "dark_wallpaper": "", "dim": 0, "follow_light": False,
+          "update_on_launch": True}
 
 
 @pytest.fixture(scope="module")
@@ -351,7 +352,9 @@ def test_settings_rows_follow_one_spacing_scale(app):
         if sensor:
             schedule.append((w.FOLLOW_TOP, w.ROW))
         section(0, schedule, w.STARTUP_DIVIDER)
-        section(w.STARTUP_DIVIDER, [(w.STARTUP_TOP, w.ROW)], w.DIVIDER_TOP)
+        section(w.STARTUP_DIVIDER, [(w.STARTUP_TOP, w.ROW)], w.UPDATE_DIVIDER)
+        section(w.UPDATE_DIVIDER, [(w.UPDATE_CAPTION_TOP, 12), (w.UPDATE_LAUNCH_TOP, w.ROW),
+                                   (w.UPDATE_TOP, w.ROW)], w.DIVIDER_TOP)
         section(w.DIVIDER_TOP, [(w.BUTTON_TOP, 32)], w.SETTINGS_HEIGHT)
     section(0, [(w.COLOR_CAPTION_TOP, 12), (w.SWATCH_TOP, w.ROW)], w.THEME_DIVIDER)
     section(w.THEME_DIVIDER, [(w.THEME_TOP, w.ROW)], w.WALL_DIVIDER)
@@ -582,3 +585,42 @@ def test_paused_wallpaper_shows_resume_and_clicking_it_asks(widget):
     widget.render(img)
     widget.clicked("wallpaper_resume")
     assert asked == [True]
+
+
+@pytest.mark.parametrize("state", ["idle", "checking", "available", "downloading",
+                                   "installing", "current", "failed"])
+def test_update_button_paints_in_every_state_and_fits_the_panel(widget, state):
+    widget.set_update_state(state, "9.0.0", 0.42)
+    for night in (False, True):
+        widget.show_state(night, widget.info)
+        at_progress(widget, 1.0)
+    areas = widget.areas()
+    card = widget.card()
+    assert card.contains(areas["update"]) and card.contains(areas["update_on_launch"])
+    width = QFontMetricsF(ui.font(12.5)).horizontalAdvance(widget.update_button_text())
+    assert width < areas["update"].width() - ui.u(16)
+
+
+def test_check_for_updates_turns_into_update_now(widget):
+    asked = []
+    widget.update_requested.connect(lambda: asked.append(1))
+    at_progress(widget, 1.0)
+    assert widget.update_button_text() == "check for updates"
+    widget.clicked("update")
+    widget.set_update_state("checking")
+    widget.clicked("update")                     # busy: ignored
+    widget.set_update_state("available", "9.0.0")
+    assert widget.update_button_text() == "update now"
+    assert widget.update_note() == "9.0.0 is ready"
+    widget.clicked("update")
+    assert len(asked) == 2
+
+
+def test_update_on_launch_toggle_saves_with_settings(widget):
+    saved = []
+    widget.settings_saved.connect(saved.append)
+    at_progress(widget, 1.0)
+    assert widget.settings_update_on_launch is True
+    widget.clicked("update_on_launch")
+    widget._save_integrated_settings()
+    assert saved[-1]["update_on_launch"] is False
