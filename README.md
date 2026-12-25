@@ -1,4 +1,4 @@
-# luiimu 2.13.0
+# luiimu 2.13.1
 
 Automatic light/dark transitions for Windows 11, with a frosted-glass widget, a tray icon
 settings built into the widget, and optional light and dark wallpapers.

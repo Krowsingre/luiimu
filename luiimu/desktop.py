@@ -106,6 +106,7 @@ class Desktop:
         self.notify = notify or (lambda event: None)
         self._lock = threading.Lock()
         self._latest = 0                 # newest revision requested
+        self._done = 0                   # newest revision the worker has finished
         self._target: Target | None = None
         self._resume = False             # resume() was asked for; the next job handles it
         self._jobs: queue.Queue = queue.Queue()
@@ -141,6 +142,11 @@ class Desktop:
             revision = self._latest
             self._resume = True
         self._jobs.put(("reconcile", revision))
+
+    def busy(self) -> bool:
+        """True while a request is queued or running (a capture may be under way)."""
+        with self._lock:
+            return self._done < self._latest
 
     def snapshot(self) -> dict:
         with self._lock:
@@ -229,6 +235,8 @@ class Desktop:
             except Exception as exc:              # never take the app down
                 log.exception("Desktop job failed")
                 event = {"event": "error", "message": str(exc)}
+            with self._lock:
+                self._done = max(self._done, arg)
             event.setdefault("revision", arg)
             event["state"] = self.rec["state"]
             event["record"] = self.snapshot()

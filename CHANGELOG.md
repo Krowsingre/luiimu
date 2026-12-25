@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.13.1
+
+- Turning on different pictures per screen while luiimu is still backing up your
+  wallpaper now waits for that to finish, so the two never write the desktop at once.
+- Two places with the same name (such as the two Suzhous in China) show their
+  coordinates in the suggestions, and choosing the second one really picks it.
+- Editing the place after choosing one clears the choice, so saving asks you to pick
+  again instead of keeping the old place.
+- A typed sunrise or sunset adjustment such as *+7 min* becomes the nearest 5-minute
+  step, so it survives a restart.
+- With one screen, no stray *all* chip is drawn behind the light wallpaper row.
+- A damaged day list in settings.json no longer stops luiimu from starting.
+
 ## 2.13.0
 
 - **A different picture on each screen.** With two or more screens connected, the

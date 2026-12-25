@@ -350,7 +350,9 @@ class Luiimu(QObject):
         owns the desktop at a time; the other gives it back first."""
         connected = self._connected_screens()
         if self._per_screen(connected):
-            if self.desktop.snapshot()["state"] in desktop.OWNING:
+            # Busy covers a capture or a picture still queued: wait for the hand-back,
+            # or both workers could write the desktop.
+            if self.desktop.busy() or self.desktop.snapshot()["state"] in desktop.OWNING:
                 self._waiting_for = "main"
                 self.desktop.request(desktop.Target("own", False))
                 return
@@ -364,7 +366,7 @@ class Luiimu(QObject):
         # A screen that is unplugged keeps its record until it comes back.
         here = {m.path for m in connected}
         busy = [d for path, d in self.monitor_desktops.items()
-                if path in here and d.snapshot()["state"] != "inactive"]
+                if path in here and (d.busy() or d.snapshot()["state"] != "inactive")]
         if busy:
             self._waiting_for = "screens"
             for d in busy:
@@ -455,8 +457,8 @@ class Luiimu(QObject):
             log.warning("Screen %s: %s", path, event.get("message"))
         here = {m.path for m in self.monitors.list() if m.connected}
         if self._waiting_for == "screens" and all(
-                d.snapshot()["state"] == "inactive" for p, d in self.monitor_desktops.items()
-                if p in here):
+                not d.busy() and d.snapshot()["state"] == "inactive"
+                for p, d in self.monitor_desktops.items() if p in here):
             self._resync_wallpaper()
 
     def _wallpaper_paused(self) -> bool:
@@ -506,7 +508,8 @@ class Luiimu(QObject):
         was = self.desktop_state
         self.desktop_state = state
         self.widget.set_wallpaper_paused(self._wallpaper_paused())
-        if self._waiting_for == "main" and state not in desktop.OWNING:
+        if self._waiting_for == "main" and state not in desktop.OWNING and \
+                not self.desktop.busy():
             QTimer.singleShot(0, self._resync_wallpaper)
         # Mirror into 2.8.2's keys, so going back to 2.8.2 still finds your wallpaper.
         original = rec.get("original")

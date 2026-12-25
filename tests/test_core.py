@@ -223,3 +223,10 @@ def test_a_crash_while_saving_leaves_a_readable_file(tmp_path, point):
     finally:
         faults.install(None)
     assert load_settings(path) in (old, new)
+
+
+@pytest.mark.parametrize("days", [[[1]], [{}], [1, [2]]])
+def test_nested_alt_days_fall_back_instead_of_crashing(tmp_path, days):
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"alt_days": days, "alt_enabled": False}), encoding="utf-8")
+    assert load_settings(path).alt_days == [5, 6]

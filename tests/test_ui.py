@@ -751,3 +751,48 @@ def test_screen_chips_edit_each_screens_pictures(app):
     assert mw == {"A": {LIGHT: "", DARK: "luiimu:a-night", "label": "screen 1"},
                   "B": {LIGHT: "luiimu:b-day", DARK: "luiimu:b-night", "label": "screen 2"}}
     w.close()
+
+
+def test_typed_offsets_snap_to_five_minute_steps(app):
+    assert [ui.snap_offset(m) for m in (7, 8, -7, -8, 2, 0, 125, -130)] == \
+        [5, 10, -5, -10, 0, 0, 120, -120]
+    box = ui.SignedSpinBox()
+    box.setRange(-120, 120)
+    assert box.valueFromText("+7 min") == 5 and box.valueFromText("-13 min") == -15
+
+
+def test_places_with_the_same_name_can_each_be_chosen(app):
+    from luiimu import places
+    w = ui.FlowWidget(False, False)
+    w._place_typed("suzhou")
+    same = [p for p in w.place_results if p.label == "Suzhou, China"]
+    assert len(same) >= 2
+    labels = ui.place_labels(w.place_results)
+    assert len(set(labels)) == len(labels)
+    second = labels[w.place_results.index(same[1])]
+    w._place_chosen(second)
+    assert (w.settings_place["lat"], w.settings_place["lon"]) == (same[1].lat, same[1].lon)
+    assert places  # imported for the bundled data
+    # Editing the text drops the choice, so saving asks for a new one.
+    w._place_typed("suz")
+    assert w.settings_place is None
+    w.close()
+
+
+def test_one_screen_paints_no_screen_chips(app):
+    w = ui.FlowWidget(False, False)
+    w.show()
+    w.set_values(dict(VALUES))
+    w.set_screens([("A", "screen 1")])
+    w.toggle_colors()
+    w._settings_animation.stop()
+    at_progress(w, 1.0)
+    painted = []
+    real = ui.paint_pill
+    ui.paint_pill = lambda p, r, *a, **k: (painted.append(r), real(p, r, *a, **k))[1]
+    try:
+        w.grab()
+    finally:
+        ui.paint_pill = real
+    assert w.screen_box(0) not in painted
+    w.close()
