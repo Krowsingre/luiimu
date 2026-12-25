@@ -165,6 +165,19 @@ def _check_typing():
     return "registered and removed"
 
 
+def _check_monitors():
+    """IDesktopWallpaper answers (read-only): lists the screens and reads a picture."""
+    from . import monitors
+    if sys.platform != "win32":
+        return "not Windows"
+    found = monitors.Monitors().list()
+    assert found, "no monitors listed"
+    connected = [m for m in found if m.connected]
+    assert connected, f"none connected of {len(found)}"
+    monitors.MonitorBackend(connected[0].path).current_wallpaper()
+    return f"{len(connected)} connected of {len(found)}"
+
+
 CHECKS = (
     ("assets", lambda tmp: _check_assets()),
     ("fonts", lambda tmp: _check_fonts()),
@@ -178,6 +191,7 @@ CHECKS = (
     ("schedule", lambda tmp: _check_schedule()),
     ("places", lambda tmp: _check_places()),
     ("typing-detection", lambda tmp: _check_typing()),
+    ("monitors", lambda tmp: _check_monitors()),
 )
 
 

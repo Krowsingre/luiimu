@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.13.0
+
+- **A different picture on each screen.** With two or more screens connected, the
+  wallpaper section has screen chips (*all*, *1*, *2*…). Choose light and dark pictures for
+  a screen; anything you leave empty uses the *all* picture.
+- Each screen is looked after like one desktop was in 2.8.3: its own backup of your
+  picture, finished or undone after a crash, and paused (with *resume*) if you change that
+  screen yourself.
+- An unplugged screen keeps its record and catches up when it's plugged back in. Screens
+  are told apart by Windows' device path, so two identical monitors stay separate.
+- If your wallpaper position is Span, luiimu asks once to switch to Fill (different
+  pictures can't span), and puts Span back when you stop using per-screen pictures.
+- Theme packs still show their pair on every screen; your per-screen choices come back
+  when you remove the theme.
+
 ## 2.12.0
 
 - **Wait until I stop typing.** A new Settings row, off until you turn it on. An automatic

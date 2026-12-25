@@ -14,7 +14,7 @@ from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon, QMenu
 
-from . import activity, desktop, imaging, themes, updater, wallpapers, windows
+from . import activity, desktop, imaging, monitors, themes, updater, wallpapers, windows
 from .schedule import Schedule
 from .core import (APP_VERSION, DARK, GLASS_COLORS, LIGHT, RoomLight, data_dir, decide,
                    load_settings, log, make_override, resource, save_settings,
@@ -29,6 +29,9 @@ BROADCAST_RETRY_MS = (1000, 5000, 30000)  # registry written, but the announceme
 WALLPAPER_NOTICE = ("luiimu will replace your desktop picture and put yours back when you "
                     "turn this off.\n\nIf your desktop is a slideshow or Windows Spotlight, "
                     "luiimu may put back a still picture instead.")
+SPAN_NOTICE = ("Different pictures on each screen need the Fill position instead of Span. "
+               "Your Span setting comes back when you turn per-screen pictures off.")
+SCREENS_SETTLE_MS = 2000     # wait this long after a screen is plugged in or out
 ESCAPE_WINDOW_MS = 450       # second Escape within this exits
 INSTANCE_NAME = f"luiimu-{getpass.getuser()}"
 UPDATE_NOTE_MS = 4000       # "up to date" / "couldn't check" shows this long
@@ -63,7 +66,8 @@ class EscapeKeys(QObject):
 
 
 class Luiimu(QObject):
-    desktop_event = Signal(object)         # from the desktop worker, delivered on the Qt thread
+    desktop_event = Signal(object)
+    monitor_event = Signal(object)          # (device path, event) from a screen's worker         # from the desktop worker, delivered on the Qt thread
     update_event = Signal(object)          # from the update worker, likewise
 
     def __init__(self, app: QApplication, start_hidden: bool, log_dir, services=None,
@@ -106,6 +110,17 @@ class Luiimu(QObject):
         self.desktop_state = "inactive"
         self.desktop_event.connect(self._on_desktop_event)
         self.desktop = self._start_desktop()
+        # Per-screen pictures: one desktop worker per screen, made when first needed.
+        self.monitors = getattr(self.w, "monitors", None) or monitors.Monitors()
+        self.monitor_desktops: dict[str, desktop.Desktop] = {}
+        self.monitor_states: dict[str, str] = {}
+        self.monitor_event.connect(self._on_monitor_event)
+        self._waiting_for = None          # "main" or "screens": a hand-over in progress
+        self._span_declined = False
+        self._screens_timer = QTimer(self, singleShot=True, interval=SCREENS_SETTLE_MS)
+        self._screens_timer.timeout.connect(self._screens_changed)
+        app.screenAdded.connect(lambda *_: self._screens_timer.start())
+        app.screenRemoved.connect(lambda *_: self._screens_timer.start())
 
         self._sync_startup_entry()
 
@@ -142,6 +157,7 @@ class Luiimu(QObject):
         self.beat.timeout.connect(self.heartbeat)
         self.beat.start()
         self._update_typing()
+        self.widget.set_screens(self._screen_labels(self._connected_screens()))
         self._sync_wallpaper(None)         # finish anything an earlier run left undone
         self.heartbeat()
         self._start_updates()
@@ -325,9 +341,143 @@ class Luiimu(QObject):
             imaging.is_dimmed_copy(path, data_dir())
 
     def _sync_wallpaper(self, theme: str | None):
-        """Ask the desktop worker to match what the settings want for `theme`.
+        """Ask the desktop workers to match what the settings want for `theme`.
         None (Windows mixed or unknown) leaves the desktop as it is, but still lets
-        the worker finish anything an interrupted run left behind."""
+        the workers finish anything an interrupted run left behind.
+
+        One screen, or the same pictures everywhere: the whole-desktop worker, as
+        before. Different pictures per screen: one worker per screen. Only one side
+        owns the desktop at a time; the other gives it back first."""
+        connected = self._connected_screens()
+        if self._per_screen(connected):
+            if self.desktop.snapshot()["state"] in desktop.OWNING:
+                self._waiting_for = "main"
+                self.desktop.request(desktop.Target("own", False))
+                return
+            if not self._span_ok():
+                self._sync_whole_desktop(theme)
+                return
+            self._waiting_for = None
+            for m in connected:
+                self._sync_screen(m.path, theme)
+            return
+        # A screen that is unplugged keeps its record until it comes back.
+        here = {m.path for m in connected}
+        busy = [d for path, d in self.monitor_desktops.items()
+                if path in here and d.snapshot()["state"] != "inactive"]
+        if busy:
+            self._waiting_for = "screens"
+            for d in busy:
+                d.request(desktop.Target("own", False))
+            return
+        self._waiting_for = None
+        self._restore_span()
+        self._sync_whole_desktop(theme)
+
+    # ------------------------------------------------------------ per screen
+
+    def _connected_screens(self) -> list:
+        """Connected screens, left to right, with workers for any that have a record."""
+        screens = sorted((m for m in self.monitors.list() if m.connected),
+                         key=lambda m: (m.left, m.top))
+        for m in screens:
+            if m.path not in self.monitor_desktops and \
+                    monitors.records_folder(data_dir(), m.path).is_dir():
+                self._screen_desktop(m.path)
+        return screens
+
+    def _per_screen(self, connected: list) -> bool:
+        s = self.s
+        return (s.wallpaper_switch and not s.theme and len(connected) >= 2 and
+                not self._span_declined and
+                any(m.path in s.monitor_wallpapers for m in connected))
+
+    def _screen_desktop(self, path: str) -> desktop.Desktop:
+        d = self.monitor_desktops.get(path)
+        if d is None:
+            folder = monitors.records_folder(data_dir(), path)
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "monitor.txt").write_text(path, encoding="utf-8")
+            d = desktop.Desktop(self.monitors.backend(path), folder,
+                                notify=lambda event, p=path: self.monitor_event.emit((p, event)))
+            self.monitor_desktops[path] = d
+        return d
+
+    def _sync_screen(self, path: str, theme: str | None):
+        s = self.s
+        if theme not in (LIGHT, DARK):
+            self._screen_desktop(path).request(desktop.Target("leave", True))
+            return
+        own = s.monitor_wallpapers.get(path, {})
+        ref = own.get(theme) or (s.light_wallpaper if theme == LIGHT else s.dark_wallpaper)
+        if not ref:
+            self._screen_desktop(path).request(desktop.Target("leave", True))
+            return
+        folder = data_dir()
+        self._screen_desktop(path).request(desktop.Target(
+            "picture", True, lambda source, r=ref: wallpapers.resolve(r, folder)))
+
+    def _span_ok(self) -> bool:
+        """Different pictures can't Span: offer Fill once, and remember Span."""
+        if self.s.span_restore or self.monitors.position() != monitors.DWPOS_SPAN:
+            return True
+        if not self.confirm(SPAN_NOTICE):
+            log.info("Per-screen pictures cancelled: the desktop stays on Span")
+            self._span_declined = True
+            return False
+        try:
+            self.monitors.set_position(monitors.DWPOS_FILL)
+        except OSError:
+            log.exception("Could not change Span to Fill")
+            self._span_declined = True
+            return False
+        self.s.span_restore = True
+        self._save()
+        return True
+
+    def _restore_span(self):
+        if not self.s.span_restore:
+            return
+        try:
+            if self.monitors.position() == monitors.DWPOS_FILL:   # unless you changed it
+                self.monitors.set_position(monitors.DWPOS_SPAN)
+        except OSError:
+            log.exception("Could not put Span back")
+            return
+        self.s.span_restore = False
+        self._save()
+
+    def _on_monitor_event(self, item):
+        path, event = item
+        self.monitor_states[path] = event.get("state")
+        self.widget.set_wallpaper_paused(self._wallpaper_paused())
+        if event.get("event") == "error":
+            log.warning("Screen %s: %s", path, event.get("message"))
+        here = {m.path for m in self.monitors.list() if m.connected}
+        if self._waiting_for == "screens" and all(
+                d.snapshot()["state"] == "inactive" for p, d in self.monitor_desktops.items()
+                if p in here):
+            self._resync_wallpaper()
+
+    def _wallpaper_paused(self) -> bool:
+        return self.desktop_state == "suspended" or \
+            any(st == "suspended" for st in self.monitor_states.values())
+
+    def _resync_wallpaper(self):
+        current = self.w.current_theme()
+        self._sync_wallpaper(current if current in (LIGHT, DARK) else None)
+
+    def _screens_changed(self):
+        connected = self._connected_screens()
+        log.info("Screens: %d connected", len(connected))
+        self.widget.set_screens(self._screen_labels(connected))
+        self._resync_wallpaper()
+
+    @staticmethod
+    def _screen_labels(connected: list) -> list[tuple[str, str]]:
+        return [(m.path, f"screen {i + 1}") for i, m in enumerate(connected)]
+
+    def _sync_whole_desktop(self, theme: str | None):
         s = self.s
         feature_on = s.wallpaper_switch or s.dim_dark_wallpaper > 0
         if theme not in (LIGHT, DARK):
@@ -355,7 +505,9 @@ class Luiimu(QObject):
         state, rec, kind = event.get("state"), event.get("record") or {}, event.get("event")
         was = self.desktop_state
         self.desktop_state = state
-        self.widget.set_wallpaper_paused(state == "suspended")
+        self.widget.set_wallpaper_paused(self._wallpaper_paused())
+        if self._waiting_for == "main" and state not in desktop.OWNING:
+            QTimer.singleShot(0, self._resync_wallpaper)
         # Mirror into 2.8.2's keys, so going back to 2.8.2 still finds your wallpaper.
         original = rec.get("original")
         active = state in desktop.OWNING
@@ -385,6 +537,9 @@ class Luiimu(QObject):
     def resume_wallpaper(self):
         log.info("Resume wallpaper switching")
         self.desktop.resume()
+        for path, d in self.monitor_desktops.items():
+            if self.monitor_states.get(path) == "suspended":
+                d.resume()
         current = self.w.current_theme()
         self._sync_wallpaper(current if current in (LIGHT, DARK) else None)
 
@@ -491,7 +646,8 @@ class Luiimu(QObject):
                 "sun_place_label": s.sun_place_label, "sun_lat": s.sun_lat,
                 "sun_lon": s.sun_lon, "sun_light_offset_min": s.sun_light_offset_min,
                 "sun_dark_offset_min": s.sun_dark_offset_min,
-                "wait_typing": s.wait_typing, "typing_available": self.activity.available}
+                "wait_typing": s.wait_typing, "typing_available": self.activity.available,
+                "monitor_wallpapers": {k: dict(v) for k, v in s.monitor_wallpapers.items()}}
 
     def _sun_preview(self, lat: float, lon: float, light_offset: int, dark_offset: int) -> str:
         """Today's adjusted times for the Settings panel, before anything is saved."""
@@ -538,6 +694,9 @@ class Luiimu(QObject):
                      self.s.alt_dark_at)
         self.s.light_wallpaper, self.s.dark_wallpaper = v["light_wallpaper"], v["dark_wallpaper"]
         self.s.wallpaper_switch = v["wallpaper_switch"]    # the switch below applies it
+        if "monitor_wallpapers" in v and v["monitor_wallpapers"] != self.s.monitor_wallpapers:
+            self.s.monitor_wallpapers = {k: dict(e) for k, e in v["monitor_wallpapers"].items()}
+            log.info("Per-screen pictures for %d screen(s)", len(self.s.monitor_wallpapers))
         self.s.dim_dark_wallpaper = v["dim"]
         if v["follow_light"] != self.s.follow_light:
             self.s.follow_light = v["follow_light"]

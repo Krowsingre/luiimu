@@ -43,13 +43,16 @@ class Harness:
             self.c.tray.hide()
             self.c.widget.close()
             self.c.desktop_event.disconnect()
+            self.c.monitor_event.disconnect()
             self.c.update_event.disconnect()
 
 
 def settle(c, timeout=10):
     """Let the desktop worker finish, then deliver its results to the Qt thread."""
-    for _ in range(3):
+    for _ in range(4):
         assert c.desktop.wait_idle(timeout)
+        for d in list(c.monitor_desktops.values()):
+            assert d.wait_idle(timeout)
         if c.update_thread is not None:
             c.update_thread.join(timeout)
         c.app.processEvents()
@@ -749,3 +752,120 @@ def test_an_overtaken_request_gets_a_fresh_allowance(controller):
     controller.heartbeat()
     assert controller.held is None and controller.w.current_theme() == "light"
     assert controller.typing_held_s == 0
+
+
+
+# ---------------------------------------------------------------- per-screen pictures
+
+from luiimu.monitors import DWPOS_FILL, DWPOS_SPAN, FakeMonitors  # noqa: E402
+
+A, B = "\\\\?\\DISPLAY#A#1", "\\\\?\\DISPLAY#B#2"
+
+
+@pytest.fixture
+def two_screens(harness, tmp_path):
+    harness.win.monitors = FakeMonitors((A, B))
+    pics = {}
+    for n in ("mineA", "mineB", "day", "night", "nightB"):
+        (tmp_path / f"{n}.jpg").write_bytes(b"\xff\xd8 " + n.encode() * 20)
+        pics[n] = str(tmp_path / f"{n}.jpg")
+    harness.win.monitors.pictures = {A: pics["mineA"], B: pics["mineB"]}
+    c = harness.start()
+    c.choose("light")
+    return c, harness.win.monitors, pics
+
+
+def per_screen(c, pics, **extra):
+    v = saved_values(c, wallpaper_switch=True, light_wallpaper=pics["day"],
+                     dark_wallpaper=pics["night"],
+                     monitor_wallpapers={B: {"dark": pics["nightB"], "label": "screen 2"}},
+                     **extra)
+    c._settings_saved(v)
+    settle(c)
+
+
+def test_each_screen_gets_its_own_picture_and_comes_back(two_screens):
+    c, m, pics = two_screens
+    assert c.widget.screens == [(A, "screen 1"), (B, "screen 2")]
+    per_screen(c, pics)
+    assert m.pictures == {A: pics["day"], B: pics["day"]}     # B has no light picture of its own
+    c.choose("dark")
+    settle(c)
+    assert m.pictures == {A: pics["night"], B: pics["nightB"]}
+    c._settings_saved(saved_values(c, wallpaper_switch=False))
+    settle(c)
+    assert m.pictures == {A: pics["mineA"], B: pics["mineB"]}
+
+
+def test_the_whole_desktop_gives_way_to_per_screen_pictures(two_screens, tmp_path):
+    c, m, pics = two_screens
+    c.w.wallpaper = pics["mineA"]
+    c._settings_saved(saved_values(c, wallpaper_switch=True, light_wallpaper=pics["day"],
+                                   dark_wallpaper=pics["night"]))
+    settle(c)
+    assert c.w.wallpaper == pics["day"] and c.desktop.snapshot()["state"] == "active"
+    per_screen(c, pics)
+    assert c.desktop.snapshot()["state"] == "inactive" and c.w.wallpaper == pics["mineA"]
+    assert m.pictures[A] == pics["day"]
+    # and back: the screens let go before the whole desktop takes over again
+    c._settings_saved(saved_values(c, monitor_wallpapers={}))
+    settle(c)
+    assert m.pictures == {A: pics["mineA"], B: pics["mineB"]}
+    assert c.w.wallpaper == pics["day"]
+
+
+def test_your_change_on_one_screen_pauses_only_that_screen(two_screens):
+    c, m, pics = two_screens
+    per_screen(c, pics)
+    m.pictures[B] = pics["mineA"]                 # you set screen 2 yourself
+    c.choose("dark")
+    settle(c)
+    assert m.pictures == {A: pics["night"], B: pics["mineA"]}
+    assert c.widget.wallpaper_paused
+    c.resume_wallpaper()
+    settle(c)
+    assert m.pictures[B] == pics["nightB"] and not c.widget.wallpaper_paused
+
+
+def test_span_becomes_fill_and_comes_back(two_screens, harness):
+    c, m, pics = two_screens
+    m.pos = DWPOS_SPAN
+    per_screen(c, pics)
+    assert any("Span" in q for q in harness.asked) and m.pos == DWPOS_FILL
+    assert c.s.span_restore
+    c._settings_saved(saved_values(c, monitor_wallpapers={}))
+    settle(c)
+    assert m.pos == DWPOS_SPAN and not c.s.span_restore
+
+
+def test_declining_fill_keeps_span_and_one_picture(two_screens, harness):
+    c, m, pics = two_screens
+    m.pos = DWPOS_SPAN
+    harness.answer = True
+    c.s.wallpaper_notice_seen = True
+    harness.answer = False
+    per_screen(c, pics)
+    assert m.pos == DWPOS_SPAN and not c.monitor_desktops
+
+
+def test_an_unplugged_screen_keeps_its_record_until_it_returns(two_screens):
+    c, m, pics = two_screens
+    per_screen(c, pics)
+    m.connected[B] = False
+    c._screens_changed()
+    settle(c)
+    assert c.widget.screens == []                  # one screen: no chips
+    assert c.monitor_desktops[B].snapshot()["state"] == "active"   # waiting for B
+    m.connected[B] = True
+    c._screens_changed()
+    settle(c)
+    assert m.pictures[B] == pics["day"]
+
+
+def test_a_theme_pack_shows_its_pair_on_every_screen(two_screens):
+    c, m, pics = two_screens
+    per_screen(c, pics)
+    assert c._per_screen(c._connected_screens())
+    c.s.theme = "winter"
+    assert not c._per_screen(c._connected_screens())   # the theme is a layer on top
+    assert B in c.s.monitor_wallpapers                 # your choices stay saved

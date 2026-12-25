@@ -1,4 +1,4 @@
-# luiimu 2.12.0
+# luiimu 2.13.0
 
 Automatic light/dark transitions for Windows 11, with a frosted-glass widget, a tray icon
 settings built into the widget, and optional light and dark wallpapers.
@@ -52,6 +52,7 @@ Python + PySide6 + PyInstaller. The code is split by job:
 | File | Job |
 | --- | --- |
 | `luiimu/core.py` | Settings, the decision (what the theme should be now) and logging. Pure Python, unit tested. |
+| `luiimu/monitors.py` | Per-screen wallpaper through IDesktopWallpaper (ctypes, no extra packages). |
 | `luiimu/activity.py` | Key-press times for *wait until I stop typing* (Raw Input, only while it's on). |
 | `luiimu/sun.py` | Sunrise and sunset (NOAA equations) as one light/dark timeline, with offsets. |
 | `luiimu/places.py` | Search the bundled places list (`assets/places.csv.gz`, built by `tools/make_places.py`). |
@@ -113,6 +114,15 @@ Command line:
   their fixed times. Near the poles, a day the sun never rises stays dark; offsets that
   leave no daylight keep the day dark too. Nothing goes online: the places list and the
   maths (NOAA's solar equations) are built in.
+- **A picture per screen.** With two or more screens connected, the wallpaper section of
+  the theme panel shows chips: *all*, *1*, *2*… Pick a screen and choose its light and dark
+  pictures; a mode you leave empty uses *all*'s picture. Each screen gets its own record
+  (the same backup, crash recovery and pause-after-your-change as one screen), made just
+  before luiimu first changes that screen. A screen you unplug keeps its record until it
+  comes back. If the position is Span, luiimu asks once to use Fill and puts Span back
+  afterwards. A theme pack shows its pair on every screen and your per-screen choices
+  come back when it's removed. Per-virtual-desktop wallpapers aren't supported (Windows
+  has no documented way).
 - **Wait until I stop typing** (Settings, off until you turn it on). An automatic switch
   waits until you haven't pressed a key for 3 seconds, for at most 2 minutes of typing.
   A click, a Settings save and waking from sleep never wait. luiimu notes only *when* a
@@ -279,6 +289,9 @@ These cannot be tested from outside Windows:
 - [ ] A full day: the 7 PM and 7 AM transitions happen on their own.
 - [ ] Different times on some days: tick today, set times a minute or two ahead, save:
       the switch happens at the new time, and the status names tomorrow when it should.
+- [ ] Two screens: give screen 2 its own dark picture, switch to dark, then turn
+      switching off: both screens get their own pictures back. Unplug screen 2 while
+      switching, plug it back: it catches up. Try with the position on Span.
 - [ ] Wait until I stop typing: turn it on, set a switch a minute ahead and keep typing in
       Notepad: the status says *dark after typing*, and it switches 3 s after you stop.
 - [ ] Follow sunrise and sunset: search your town, check *today* against a weather site,
