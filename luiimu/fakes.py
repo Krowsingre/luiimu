@@ -50,7 +50,12 @@ class FakeWindows:
         self.startup = False
         self.sensor = FakeLightSensor()
         self.opened: list = []
+        from .activity import ActivityService
+        self.activity = ActivityService(real=False)    # never registers anything
         self._lock = threading.Lock()
+
+    def keyboard_activity(self):
+        return self.activity
 
     # ---------------------------------------------------------------- theme
 

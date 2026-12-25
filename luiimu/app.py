@@ -14,7 +14,7 @@ from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon, QMenu
 
-from . import desktop, imaging, themes, updater, wallpapers, windows
+from . import activity, desktop, imaging, themes, updater, wallpapers, windows
 from .schedule import Schedule
 from .core import (APP_VERSION, DARK, GLASS_COLORS, LIGHT, RoomLight, data_dir, decide,
                    load_settings, log, make_override, resource, save_settings,
@@ -22,6 +22,8 @@ from .core import (APP_VERSION, DARK, GLASS_COLORS, LIGHT, RoomLight, data_dir, 
 from .ui import FlowWidget, load_fonts, tray_icon
 
 HEARTBEAT_MS = 2000          # cheap: one registry read and some date maths
+TYPING_QUIET_S = 3            # wait while typing: this long without a key press releases
+TYPING_CAP_S = 120            # and typing alone never holds a switch longer than this
 SWITCH_RETRY_S = (5, 15, 60, 300)       # a failed theme write, then every 5 minutes
 BROADCAST_RETRY_MS = (1000, 5000, 30000)  # registry written, but the announcement failed
 WALLPAPER_NOTICE = ("luiimu will replace your desktop picture and put yours back when you "
@@ -72,6 +74,7 @@ class Luiimu(QObject):
         super().__init__()
         self.app, self.log_dir = app, log_dir
         self.w = services or windows
+        self.activity = getattr(self.w, "keyboard_activity", activity.service)()
         # The schedule reads the time zone from Windows itself, so a zone change is
         # picked up without a restart.
         set_schedule(Schedule(getattr(self.w, "local_zone", lambda: None)()))
@@ -89,7 +92,12 @@ class Luiimu(QObject):
         self.shown: tuple | None = None    # last state drawn, to avoid needless repaints
         self.last_beat = datetime.now(timezone.utc)
         self.force_next = False            # a click switches even during full screen
-        self.held: str | None = None       # theme waiting for full screen to end
+        self.held: str | None = None       # theme waiting for a hold to end
+        self.held_for = ""                 # "full screen" or "typing"
+        # Wait while typing: the time typing alone has held the current request.
+        self.typing_theme: str | None = None
+        self.typing_held_s = 0.0
+        self.last_beat_mono = time.monotonic()
         self.power = self.w.power_status()
         self.sensor = self.w.LightSensor()
         self.room = RoomLight(self.s.light_dark_below_lux, self.s.light_light_above_lux,
@@ -133,6 +141,7 @@ class Luiimu(QObject):
         self.beat = QTimer(self, interval=HEARTBEAT_MS)
         self.beat.timeout.connect(self.heartbeat)
         self.beat.start()
+        self._update_typing()
         self._sync_wallpaper(None)         # finish anything an earlier run left undone
         self.heartbeat()
         self._start_updates()
@@ -148,9 +157,12 @@ class Luiimu(QObject):
     def heartbeat(self):
         now = datetime.now(timezone.utc)
         gap = (now - self.last_beat).total_seconds()
-        if gap > 30 or gap < -5:
+        resumed = gap > 30 or gap < -5
+        if resumed:
             log.info("Clock jumped %.0f s (sleep, resume or time change); re-evaluating", gap)
         self.last_beat = now
+        mono = time.monotonic()
+        beat_s, self.last_beat_mono = min(mono - self.last_beat_mono, 5.0), mono
 
         d = decide(now, self.s)
         if d.override_expired:
@@ -172,16 +184,48 @@ class Luiimu(QObject):
                     and self.w.fullscreen_busy()):
                 if self.held != theme:
                     log.info("Holding the switch to %s while a full-screen app runs", theme)
-                self.held = theme
+                self.held, self.held_for = theme, "full screen"
+            elif self._typing_holds(theme, resumed, beat_s):
+                if self.held != theme or self.held_for != "typing":
+                    log.info("Holding the switch to %s until typing stops", theme)
+                self.held, self.held_for = theme, "typing"
             else:
                 log.info("Want %s (%s)", theme, why or ("schedule" if d.auto else "manual"))
                 self.held = None
+                self.typing_theme, self.typing_held_s = None, 0.0
                 self._switch(theme)
         else:
             self.held = None
             self.failed = None
+            self.typing_theme, self.typing_held_s = None, 0.0
         self.force_next = False
         self._show(d, theme, why)
+
+    def _typing_holds(self, theme: str, resumed: bool, beat_s: float) -> bool:
+        """Wait while typing: hold an automatic switch until TYPING_QUIET_S without a key
+        press, for at most TYPING_CAP_S counted only while typing alone holds it. A
+        manual choice, a Settings save and waking from sleep never wait."""
+        if not self.s.wait_typing or self.force_next or resumed or self.applied is None:
+            return False
+        if self.typing_theme != theme:            # a new request: a fresh allowance
+            self.typing_theme, self.typing_held_s = theme, 0.0
+        if not self.activity.typed_within(TYPING_QUIET_S):
+            return False
+        if self.held == theme and self.held_for == "typing":
+            self.typing_held_s += beat_s
+        if self.typing_held_s >= TYPING_CAP_S:
+            log.info("Typing has held the switch to %s for %d s; switching", theme,
+                     TYPING_CAP_S)
+            return False
+        return True
+
+    def _update_typing(self):
+        """Count key presses only while the setting is on."""
+        if self.s.wait_typing:
+            if not self.activity.subscribe(self):
+                log.warning("Wait while typing isn't available on this PC")
+        else:
+            self.activity.unsubscribe(self)
 
     def _effective(self, d) -> tuple[str, str | None]:
         """The theme to show now, and why when it is not the plain schedule or choice.
@@ -381,9 +425,9 @@ class Luiimu(QObject):
         elif self.held:
             info = {
                 "selected": "auto" if d.auto else d.theme,
-                "status": f"{self.held} after full screen",
+                "status": f"{self.held} after {self.held_for}",
                 "mini_top": ("auto" if d.auto else d.theme) + " mode",
-                "mini_bottom": f"{self.held} after full screen",
+                "mini_bottom": f"{self.held} after {self.held_for}",
             }
         elif d.auto and why == "room light":
             info = {"selected": "auto", "status": "auto mode: following room light",
@@ -446,7 +490,8 @@ class Luiimu(QObject):
                 "sun_enabled": s.sun_enabled, "sun_place_id": s.sun_place_id,
                 "sun_place_label": s.sun_place_label, "sun_lat": s.sun_lat,
                 "sun_lon": s.sun_lon, "sun_light_offset_min": s.sun_light_offset_min,
-                "sun_dark_offset_min": s.sun_dark_offset_min}
+                "sun_dark_offset_min": s.sun_dark_offset_min,
+                "wait_typing": s.wait_typing, "typing_available": self.activity.available}
 
     def _sun_preview(self, lat: float, lon: float, light_offset: int, dark_offset: int) -> str:
         """Today's adjusted times for the Settings panel, before anything is saved."""
@@ -472,6 +517,10 @@ class Luiimu(QObject):
         if taking and not self._may_take_desktop():
             v = dict(v, wallpaper_switch=self.s.wallpaper_switch, dim=self.s.dim_dark_wallpaper)
         self.s.light_at, self.s.dark_at = light_at, dark_at
+        if v.get("wait_typing", self.s.wait_typing) != self.s.wait_typing:
+            self.s.wait_typing = v["wait_typing"]
+            log.info("Wait until I stop typing = %s", self.s.wait_typing)
+            self._update_typing()
         if "sun_enabled" in v:
             for key in ("sun_place_id", "sun_place_label", "sun_lat", "sun_lon",
                         "sun_light_offset_min", "sun_dark_offset_min"):
@@ -858,6 +907,7 @@ class Luiimu(QObject):
         # No waiting for the wallpaper: anything unfinished is recorded in desktop.json
         # and finished at the next start.
         log.info("Exit")
+        self.activity.unsubscribe(self)
         self.tray.hide()
         self.app.quit()
 

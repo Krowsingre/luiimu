@@ -653,3 +653,99 @@ def test_update_on_launch_is_saved_from_settings(harness):
     c = harness.start()
     c._settings_saved(saved_values(c, update_on_launch=False))
     assert load_settings().update_on_launch is False
+
+
+# ---------------------------------------------------------------- wait while typing
+
+def scheduled(c, theme):
+    """Make the schedule (not a click) want `theme`."""
+    c.s.override = {"theme": theme, "until_utc": "2099-01-01T00:00:00Z"}
+
+
+def typing_on(c):
+    c._settings_saved(saved_values(c, wait_typing=True))
+    assert c.activity.active
+
+
+def test_typing_detection_is_off_until_turned_on(controller):
+    assert controller.s.wait_typing is False and not controller.activity.active
+    typing_on(controller)
+    controller._settings_saved(saved_values(controller, wait_typing=False))
+    assert not controller.activity.active and controller.activity.last_key is None
+
+
+def test_a_scheduled_switch_waits_for_a_pause_in_typing(controller):
+    controller.choose("light")
+    typing_on(controller)
+    controller.activity.key_pressed()
+    scheduled(controller, "dark")
+    controller.heartbeat()
+    assert controller.w.current_theme() == "light"
+    assert controller.held == "dark" and controller.widget.info["status"] == "dark after typing"
+    controller.activity.last_key -= luiimu_app.TYPING_QUIET_S   # a pause
+    controller.heartbeat()
+    assert controller.w.current_theme() == "dark" and controller.held is None
+
+
+def test_typing_holds_for_two_minutes_at_most(controller, monkeypatch):
+    controller.choose("light")
+    typing_on(controller)
+    scheduled(controller, "dark")
+    clock = [1000.0]
+    monkeypatch.setattr(luiimu_app.time, "monotonic", lambda: clock[0])
+    controller.last_beat_mono = clock[0]
+    for _ in range(59):                      # 59 beats of 2 s, typing all the time
+        controller.activity.last_key = clock[0]
+        controller.heartbeat()
+        clock[0] += 2
+    assert controller.w.current_theme() == "light"
+    for _ in range(3):
+        controller.activity.last_key = clock[0]
+        controller.heartbeat()
+        clock[0] += 2
+    assert controller.w.current_theme() == "dark"
+
+
+def test_the_allowance_pauses_while_full_screen_also_holds(controller, monkeypatch):
+    controller.choose("light")
+    typing_on(controller)
+    scheduled(controller, "dark")
+    clock = [1000.0]
+    monkeypatch.setattr(luiimu_app.time, "monotonic", lambda: clock[0])
+    controller.last_beat_mono = clock[0]
+    controller.w.fullscreen = True
+    for _ in range(100):                     # 200 s of full screen while typing
+        controller.activity.last_key = clock[0]
+        controller.heartbeat()
+        clock[0] += 2
+    assert controller.held_for == "full screen" and controller.typing_held_s == 0
+    controller.w.fullscreen = False
+    controller.activity.last_key = clock[0]
+    controller.heartbeat()                   # typing takes over with its full allowance
+    assert controller.held_for == "typing" and controller.w.current_theme() == "light"
+
+
+def test_a_click_and_waking_from_sleep_never_wait_for_typing(controller):
+    controller.choose("light")
+    typing_on(controller)
+    controller.activity.key_pressed()
+    controller.choose("dark")                # you asked
+    assert controller.w.current_theme() == "dark"
+    scheduled(controller, "light")
+    controller.activity.key_pressed()
+    controller.last_beat = controller.last_beat.replace(year=2000)   # a long sleep
+    controller.heartbeat()
+    assert controller.w.current_theme() == "light"
+
+
+def test_an_overtaken_request_gets_a_fresh_allowance(controller):
+    controller.choose("light")
+    typing_on(controller)
+    scheduled(controller, "dark")
+    controller.activity.key_pressed()
+    controller.heartbeat()
+    controller.typing_held_s = 100
+    scheduled(controller, "light")           # the schedule no longer wants dark
+    controller.heartbeat()
+    assert controller.held is None and controller.w.current_theme() == "light"
+    assert controller.typing_held_s == 0

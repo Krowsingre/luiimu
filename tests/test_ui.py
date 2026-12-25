@@ -18,7 +18,7 @@ VALUES = {"light_at": "07:00", "dark_at": "19:00", "startup": False, "wallpaper_
           "light_wallpaper": "", "dark_wallpaper": "", "dim": 0, "follow_light": False,
           "update_on_launch": True, "alt_enabled": False, "alt_days": [5, 6],
           "alt_light_at": "09:00", "alt_dark_at": "20:00", "sun_enabled": False,
-          "sun_light_offset_min": 0, "sun_dark_offset_min": 0}
+          "sun_light_offset_min": 0, "sun_dark_offset_min": 0, "wait_typing": False}
 
 
 @pytest.fixture(scope="module")
@@ -365,6 +365,7 @@ def test_settings_rows_follow_one_spacing_scale(app):
                          (w.ALT_FIELD_TOPS[1], w.ROW)]
         if sensor:
             schedule.append((w.FOLLOW_TOP, w.ROW))
+        schedule.append((w.TYPING_TOP, w.ROW2))
         section(0, schedule, w.STARTUP_DIVIDER)
         section(w.STARTUP_DIVIDER, [(w.STARTUP_TOP, w.ROW)], w.UPDATE_DIVIDER)
         section(w.UPDATE_DIVIDER, [(w.UPDATE_CAPTION_TOP, 12), (w.UPDATE_LAUNCH_TOP, w.ROW),

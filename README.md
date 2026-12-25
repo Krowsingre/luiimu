@@ -1,4 +1,4 @@
-# luiimu 2.11.0
+# luiimu 2.12.0
 
 Automatic light/dark transitions for Windows 11, with a frosted-glass widget, a tray icon
 settings built into the widget, and optional light and dark wallpapers.
@@ -52,6 +52,7 @@ Python + PySide6 + PyInstaller. The code is split by job:
 | File | Job |
 | --- | --- |
 | `luiimu/core.py` | Settings, the decision (what the theme should be now) and logging. Pure Python, unit tested. |
+| `luiimu/activity.py` | Key-press times for *wait until I stop typing* (Raw Input, only while it's on). |
 | `luiimu/sun.py` | Sunrise and sunset (NOAA equations) as one light/dark timeline, with offsets. |
 | `luiimu/places.py` | Search the bundled places list (`assets/places.csv.gz`, built by `tools/make_places.py`). |
 | `luiimu/schedule.py` | The schedule as transitions at UTC instants: weekday schedules, clock changes, the status text. |
@@ -112,6 +113,11 @@ Command line:
   their fixed times. Near the poles, a day the sun never rises stays dark; offsets that
   leave no daylight keep the day dark too. Nothing goes online: the places list and the
   maths (NOAA's solar equations) are built in.
+- **Wait until I stop typing** (Settings, off until you turn it on). An automatic switch
+  waits until you haven't pressed a key for 3 seconds, for at most 2 minutes of typing.
+  A click, a Settings save and waking from sleep never wait. luiimu notes only *when* a
+  key was pressed: it never asks Windows which key, and logs nothing about keys. Key
+  presses in an app running as administrator may not reach luiimu; then it doesn't wait.
 - **Clock changes.** Each time is turned into a moment in UTC once, so the hour that
   repeats when the clocks go back can't undo a switch, and a time inside the skipped hour
   happens when that hour ends.
@@ -273,6 +279,8 @@ These cannot be tested from outside Windows:
 - [ ] A full day: the 7 PM and 7 AM transitions happen on their own.
 - [ ] Different times on some days: tick today, set times a minute or two ahead, save:
       the switch happens at the new time, and the status names tomorrow when it should.
+- [ ] Wait until I stop typing: turn it on, set a switch a minute ahead and keep typing in
+      Notepad: the status says *dark after typing*, and it switches 3 s after you stop.
 - [ ] Follow sunrise and sunset: search your town, check *today* against a weather site,
       and watch one sunset switch happen.
 - [ ] Change the Windows time zone while luiimu runs: the status line follows within a

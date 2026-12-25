@@ -151,6 +151,20 @@ def _check_places():
     return f"{len(places.load())} places"
 
 
+def _check_typing():
+    """Keyboard Raw Input can be registered and removed (key times only; no key is
+    read). Needs the QApplication made by the fonts check."""
+    from PySide6.QtWidgets import QApplication
+    from .activity import ActivityService
+    if QApplication.instance() is None:
+        _check_typing.app = QApplication(["luiimu-selftest"])
+    a = ActivityService()
+    assert a.subscribe("selftest"), "RegisterRawInputDevices failed"
+    a.unsubscribe("selftest")
+    assert not a.active and a._window is None
+    return "registered and removed"
+
+
 CHECKS = (
     ("assets", lambda tmp: _check_assets()),
     ("fonts", lambda tmp: _check_fonts()),
@@ -163,6 +177,7 @@ CHECKS = (
     ("updater", lambda tmp: _check_updater()),
     ("schedule", lambda tmp: _check_schedule()),
     ("places", lambda tmp: _check_places()),
+    ("typing-detection", lambda tmp: _check_typing()),
 )
 
 
