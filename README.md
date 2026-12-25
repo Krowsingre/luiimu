@@ -39,9 +39,11 @@ Settings > updates:
 - Running from source, *update now* opens the releases page instead.
 
 Making a release: set `APP_VERSION` in `luiimu/core.py`, add the CHANGELOG section,
-merge, then push a tag `v<version>` (for example `git tag v2.9.0 && git push origin v2.9.0`).
-The `installer` GitHub workflow builds and tests everything, makes the installer and
-publishes the release. Every pull request also builds the installer, as a workflow artifact.
+merge, then publish a release on GitHub (Releases > Draft a new release, new tag
+`v<version>` on main, Publish), or push that tag. The `installer` GitHub workflow builds
+and tests everything, makes the installer and attaches it, with its `.sha256`, to the
+release. Until it finishes (about 10 minutes), the release has no installer and luiimu
+ignores it. Every pull request also builds the installer, as a workflow artifact.
 
 ## How it's made
 
