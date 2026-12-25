@@ -1,4 +1,4 @@
-# luiimu 2.13.1
+# luiimu 2.13.2
 
 Automatic light/dark transitions for Windows 11, with a frosted-glass widget, a tray icon
 settings built into the widget, and optional light and dark wallpapers.
@@ -53,7 +53,7 @@ Python + PySide6 + PyInstaller. The code is split by job:
 | --- | --- |
 | `luiimu/core.py` | Settings, the decision (what the theme should be now) and logging. Pure Python, unit tested. |
 | `luiimu/monitors.py` | Per-screen wallpaper through IDesktopWallpaper (ctypes, no extra packages). |
-| `luiimu/activity.py` | Key-press times for *wait until I stop typing* (Raw Input, only while it's on). |
+| `luiimu/activity.py` | Key-press times for *wait while typing* (Raw Input, only while it's on). |
 | `luiimu/sun.py` | Sunrise and sunset (NOAA equations) as one light/dark timeline, with offsets. |
 | `luiimu/places.py` | Search the bundled places list (`assets/places.csv.gz`, built by `tools/make_places.py`). |
 | `luiimu/schedule.py` | The schedule as transitions at UTC instants: weekday schedules, clock changes, the status text. |
@@ -106,7 +106,7 @@ Command line:
 ## How it behaves
 
 - **Schedule.** Light at 7:00 AM and dark at 7:00 PM by default. Either time can come
-  first in the day. *Different times on some days* gives the days you tick (Saturday and
+  first in the day. *Weekday schedules* gives the days you tick (Saturday and
   Sunday to start with) their own times.
 - **Sunrise and sunset.** *Follow sunrise and sunset* replaces the two times with a place
   (search ~34,000 towns, or type "lat, lon") and today's light and dark times. *Adjust
@@ -123,7 +123,7 @@ Command line:
   afterwards. A theme pack shows its pair on every screen and your per-screen choices
   come back when it's removed. Per-virtual-desktop wallpapers aren't supported (Windows
   has no documented way).
-- **Wait until I stop typing** (Settings, off until you turn it on). An automatic switch
+- **Wait while typing** (Settings, off until you turn it on). An automatic switch
   waits until you haven't pressed a key for 3 seconds, for at most 2 minutes of typing.
   A click, a Settings save and waking from sleep never wait. luiimu notes only *when* a
   key was pressed: it never asks Windows which key, and logs nothing about keys. Key
@@ -287,12 +287,12 @@ cache.
 These cannot be tested from outside Windows:
 
 - [ ] A full day: the 7 PM and 7 AM transitions happen on their own.
-- [ ] Different times on some days: tick today, set times a minute or two ahead, save:
+- [ ] Weekday schedules: tick today, set times a minute or two ahead, save:
       the switch happens at the new time, and the status names tomorrow when it should.
 - [ ] Two screens: give screen 2 its own dark picture, switch to dark, then turn
       switching off: both screens get their own pictures back. Unplug screen 2 while
       switching, plug it back: it catches up. Try with the position on Span.
-- [ ] Wait until I stop typing: turn it on, set a switch a minute ahead and keep typing in
+- [ ] Wait while typing: turn it on, set a switch a minute ahead and keep typing in
       Notepad: the status says *dark after typing*, and it switches 3 s after you stop.
 - [ ] Follow sunrise and sunset: search your town, check *today* against a weather site,
       and watch one sunset switch happen.

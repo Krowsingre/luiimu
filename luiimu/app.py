@@ -678,7 +678,7 @@ class Luiimu(QObject):
         self.s.light_at, self.s.dark_at = light_at, dark_at
         if v.get("wait_typing", self.s.wait_typing) != self.s.wait_typing:
             self.s.wait_typing = v["wait_typing"]
-            log.info("Wait until I stop typing = %s", self.s.wait_typing)
+            log.info("Wait while typing = %s", self.s.wait_typing)
             self._update_typing()
         if "sun_enabled" in v:
             for key in ("sun_place_id", "sun_place_label", "sun_lat", "sun_lon",
@@ -692,7 +692,7 @@ class Luiimu(QObject):
         if "alt_enabled" in v:
             self.s.alt_enabled, self.s.alt_days = v["alt_enabled"], list(v["alt_days"])
             self.s.alt_light_at, self.s.alt_dark_at = v["alt_light_at"], v["alt_dark_at"]
-            log.info("Different times on some days: %s %s light=%s dark=%s",
+            log.info("Weekday schedules: %s %s light=%s dark=%s",
                      self.s.alt_enabled, self.s.alt_days, self.s.alt_light_at,
                      self.s.alt_dark_at)
         self.s.light_wallpaper, self.s.dark_wallpaper = v["light_wallpaper"], v["dark_wallpaper"]

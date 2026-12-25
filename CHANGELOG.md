@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.13.2
+
+- Settings rows renamed: *different times on some days* is now **weekday schedules**,
+  and *wait until I stop typing* is now **wait while typing**, with no note under it.
+
 ## 2.13.1
 
 - Turning on different pictures per screen while luiimu is still backing up your
